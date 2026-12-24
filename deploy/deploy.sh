@@ -49,10 +49,23 @@ command -v scp >/dev/null || { echo 'deploy: scp is required' >&2; exit 1; }
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+ssh_ctl="$work/ssh.sock"
+ssh_opts=(-o "ControlMaster=auto" -o "ControlPath=$ssh_ctl" -o "ControlPersist=60")
+cleanup() {
+	ssh -S "$ssh_ctl" -O exit "$host" >/dev/null 2>&1 || true
+	rm -rf "$work"
+}
+trap cleanup EXIT
 mkdir -p "$work/payload/deploy/graphiti"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/payload/heimdall-server" "$root/cmd/heimdall-server"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/payload/heimdall-runner" "$root/cmd/heimdall-runner"
+
+# Cross-compile server and runner in parallel.
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/payload/heimdall-server" "$root/cmd/heimdall-server" &
+pid_server=$!
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$work/payload/heimdall-runner" "$root/cmd/heimdall-runner" &
+pid_runner=$!
+wait "$pid_server"
+wait "$pid_runner"
+
 install -m 0644 "$root/deploy/compose.yaml" "$work/payload/deploy/compose.yaml"
 install -m 0644 "$root/deploy/Dockerfile.server" "$work/payload/deploy/Dockerfile.server"
 install -m 0644 "$root/deploy/Dockerfile.server.dockerignore" "$work/payload/deploy/Dockerfile.server.dockerignore"
@@ -63,40 +76,34 @@ install -m 0644 "$root/deploy/graphiti/config.yaml" "$work/payload/deploy/graphi
 install -m 0644 "$config" "$work/payload/heimdall.toml"
 chmod 0600 "$work/payload/heimdall.toml"
 
-ssh "$host" 'sudo install -d -o root -g root -m 0755 /opt/heimdall /opt/heimdall/deploy /etc/heimdall /etc/heimdall/secrets'
-scp "$work/payload/heimdall-server" "$host:/tmp/heimdall-server.new"
-scp "$work/payload/heimdall-runner" "$host:/tmp/heimdall-runner.new"
-scp "$work/payload/heimdall-runner.service" "$host:/tmp/heimdall-runner.service.new"
-scp "$work/payload/runner.conf" "$host:/tmp/runner.conf.new"
-scp "$work/payload/deploy/compose.yaml" "$work/payload/deploy/Dockerfile.server" "$work/payload/deploy/Dockerfile.server.dockerignore" "$host:/tmp/"
-scp "$work/payload/deploy/graphiti/config.yaml" "$host:/tmp/heimdall-graphiti-config.yaml"
-scp "$work/payload/heimdall.toml" "$host:/tmp/heimdall.toml.new"
-
-# Content comparisons keep reruns from replacing files or restarting healthy services.
-ssh "$host" 'sudo sh -s' <<'REMOTE'
+# Stream the entire payload over one multiplexed SSH session (replaces 7 sequential scp handshakes).
+tar -C "$work/payload" -czf - . | ssh "${ssh_opts[@]}" "$host" 'sudo sh -s' <<'REMOTE'
 set -eu
+install -d -o root -g root -m 0755 /opt/heimdall /opt/heimdall/deploy /opt/heimdall/deploy/graphiti /etc/heimdall /etc/heimdall/secrets
+stage=$(mktemp -d /tmp/heimdall-stage.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+tar -xzf - -C "$stage"
 install_if_changed() {
 	from=$1 to=$2 mode=$3
 	if ! cmp -s "$from" "$to"; then
 		install -o root -g root -m "$mode" "$from" "$to"
 	fi
 }
-install_if_changed /tmp/heimdall-server.new /usr/local/bin/heimdall-server 0755
-install_if_changed /tmp/heimdall-server.new /opt/heimdall/heimdall-server 0644
-install_if_changed /tmp/heimdall-runner.new /usr/local/bin/heimdall-runner 0755
-install_if_changed /tmp/heimdall-runner.service.new /etc/systemd/system/heimdall-runner.service 0644
-install_if_changed /tmp/runner.conf.new /etc/heimdall/runner.conf 0600
-install_if_changed /tmp/compose.yaml /opt/heimdall/deploy/compose.yaml 0644
-install_if_changed /tmp/Dockerfile.server /opt/heimdall/deploy/Dockerfile.server 0644
-install_if_changed /tmp/Dockerfile.server.dockerignore /opt/heimdall/deploy/Dockerfile.server.dockerignore 0644
-install_if_changed /tmp/heimdall-graphiti-config.yaml /opt/heimdall/deploy-graphiti-config.yaml 0644
-install_if_changed /tmp/heimdall.toml.new /etc/heimdall/heimdall.toml 0640
+install_if_changed "$stage/heimdall-server" /usr/local/bin/heimdall-server 0755
+install_if_changed "$stage/heimdall-server" /opt/heimdall/heimdall-server 0644
+install_if_changed "$stage/heimdall-runner" /usr/local/bin/heimdall-runner 0755
+install_if_changed "$stage/heimdall-runner.service" /etc/systemd/system/heimdall-runner.service 0644
+install_if_changed "$stage/runner.conf" /etc/heimdall/runner.conf 0600
+install_if_changed "$stage/deploy/compose.yaml" /opt/heimdall/deploy/compose.yaml 0644
+install_if_changed "$stage/deploy/Dockerfile.server" /opt/heimdall/deploy/Dockerfile.server 0644
+install_if_changed "$stage/deploy/Dockerfile.server.dockerignore" /opt/heimdall/deploy/Dockerfile.server.dockerignore 0644
+install_if_changed "$stage/deploy/graphiti/config.yaml" /opt/heimdall/deploy/graphiti/config.yaml 0644
+install_if_changed "$stage/heimdall.toml" /etc/heimdall/heimdall.toml 0640
 chgrp 65532 /etc/heimdall/heimdall.toml
 chmod 0640 /etc/heimdall/heimdall.toml
-rm -f /tmp/heimdall-server.new /tmp/heimdall-runner.new /tmp/heimdall-runner.service.new /tmp/runner.conf.new /tmp/compose.yaml /tmp/Dockerfile.server /tmp/Dockerfile.server.dockerignore /tmp/heimdall-graphiti-config.yaml /tmp/heimdall.toml.new
 REMOTE
 
-ssh "$host" 'sudo sh -s' <<'REMOTE'
+ssh "${ssh_opts[@]}" "$host" 'sudo sh -s' <<'REMOTE'
 set -eu
 command -v podman >/dev/null || { echo 'deploy: rootless Podman must be installed on the VM' >&2; exit 1; }
 command -v crun >/dev/null || { echo 'deploy: the crun OCI runtime is required: under cgroupfs rootless Podman cannot apply cgroup limits with runc' >&2; exit 1; }
@@ -132,18 +139,22 @@ REMOTE
 
 # Secrets travel only over the established SSH transport. Tar names and modes are
 # retained; contents are never printed or expanded by this script.
-tar -C "$secrets_dir" -cf - . | ssh "$host" 'sudo tar --no-same-owner -xf - -C /etc/heimdall/secrets && sudo chown -R 65532:65532 /etc/heimdall/secrets && sudo find /etc/heimdall/secrets -type d -exec chmod 0700 {} + && sudo find /etc/heimdall/secrets -type f -exec chmod 0600 {} +'
+tar -C "$secrets_dir" -cf - . | ssh "${ssh_opts[@]}" "$host" 'sudo tar --no-same-owner -xf - -C /etc/heimdall/secrets && sudo chown -R 65532:65532 /etc/heimdall/secrets && sudo find /etc/heimdall/secrets -type d -exec chmod 0700 {} + && sudo find /etc/heimdall/secrets -type f -exec chmod 0600 {} +'
 
-ssh "$host" 'sudo install -d -o root -g root -m 0755 /opt/heimdall/deploy/graphiti && sudo install -o root -g root -m 0644 /opt/heimdall/deploy-graphiti-config.yaml /opt/heimdall/deploy/graphiti/config.yaml && sudo rm -f /opt/heimdall/deploy-graphiti-config.yaml && sudo sh -s' <<'REMOTE'
+ssh "${ssh_opts[@]}" "$host" 'sudo sh -s' <<'REMOTE'
 set -eu
 systemctl daemon-reload
 systemctl enable --now heimdall-runner.service
 go_image=$(sed -n 's/^HEIMDALL_GO_IMAGE=//p' /etc/heimdall/runner.conf)
 test -n "$go_image" || { echo 'deploy: pinned Go image is missing from runner.conf' >&2; exit 1; }
 cd /
-runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman pull "$go_image"
+if ! runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman image exists "$go_image"; then
+	runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman pull "$go_image"
+fi
 for image in $(sed -n 's/^HEIMDALL_ALLOWED_IMAGES=//p' /etc/heimdall/runner.conf | tr ',' ' '); do
-	runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman pull "$image"
+	if ! runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman image exists "$image"; then
+		runuser -u heimdall-runner -- env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/lib/heimdall-runner XDG_RUNTIME_DIR=/run/heimdall-podman podman pull "$image"
+	fi
 done
 test -S /run/heimdall-runner/runner.sock || { echo 'deploy: heimdall-runner did not create its Unix socket' >&2; exit 1; }
 cat >/tmp/heimdall-compose.service.new <<'UNIT'

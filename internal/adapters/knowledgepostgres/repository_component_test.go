@@ -5,10 +5,8 @@ package knowledgepostgres
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -19,16 +17,7 @@ import (
 func TestRepositoryDurablePendingReplayAndCompletion(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgtest.Start(t)
-	admin, err := pgx.Connect(ctx, dsn)
-	require.NoError(t, err)
-	name := "knowledge_component"
-	_, err = admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
-	require.NoError(t, err)
-	require.NoError(t, admin.Close(ctx))
-	u, err := url.Parse(dsn)
-	require.NoError(t, err)
-	u.Path = "/" + name
-	pool, err := pgxpool.New(ctx, u.String())
+	pool, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	require.NoError(t, Migrate(ctx, pool))

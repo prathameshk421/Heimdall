@@ -10,6 +10,10 @@ const listHTML = `<!doctype html>
 <link rel="stylesheet" href="/assets/dashboard.css">
 </head>
 <body>
+<div class="hero-band">
+<div class="hero-art" aria-hidden="true">
+<img src="/assets/temple-hero.webp" alt="">
+</div>
 <nav class="top" aria-label="Heimdall navigation">
 <div class="wrap">
 <a class="brand" href="/">
@@ -17,7 +21,7 @@ const listHTML = `<!doctype html>
 <b>Heimdall</b>
 </a>
 <div class="top-nav">
-<a href="/">Changes</a>
+<a href="/" class="nav-active">Changes</a>
 {{- if .SignOut}}
 <a href="{{.SignOut}}">Sign out</a>
 {{- end}}
@@ -31,50 +35,73 @@ const listHTML = `<!doctype html>
 
 <header class="page-head">
 <div class="wrap">
+<div class="head-row">
+<div>
 <p class="eyebrow">Operations board · Event log</p>
 <h1>Heimdall changes</h1>
-<p class="note">Read only. Each row is projected deterministically from the hash-chained event log of one change.</p>
-<ul class="stats" aria-label="Summary">
-<li class="glass"><span class="v num">{{.Stats.Total}}</span><span class="k">Tracked changes</span></li>
-<li class="glass"><span class="v num v-bad">{{.Stats.Blocked}}</span><span class="k">Gate blocked</span></li>
-<li class="glass"><span class="v num v-ok">{{.Stats.Ready}}</span><span class="k">Gate green</span></li>
-<li class="glass"><span class="v num">{{.Stats.OpenFindings}}</span><span class="k">Open findings</span></li>
+<p class="note">Read only. Projected deterministically from the hash-chained event log of each change.</p>
+</div>
+</div>
+<ul class="telemetry" aria-label="Summary">
+<li><span class="k">Tracked</span><span class="v num">{{.Stats.Total}}</span><span class="sub">Active changes in log</span></li>
+<li><span class="k">Gate blocked</span><span class="v num v-bad">{{.Stats.Blocked}}</span><span class="sub">Proven blockers open</span></li>
+<li><span class="k">Gate green</span><span class="v num v-ok">{{.Stats.Ready}}</span><span class="sub">Cleared to merge</span></li>
+<li><span class="k">Open findings</span><span class="v num">{{.Stats.OpenFindings}}</span><span class="sub">Awaiting proof or ruling</span></li>
 </ul>
 </div>
 </header>
+</div>
 
+<div class="workspace">
 <main class="wrap">
+<div class="toolbar">
+<div class="tabs" role="group" aria-label="Filter changes by gate">
+<button type="button" class="tab" data-filter="all" aria-pressed="true">All</button>
+<button type="button" class="tab" data-filter="blocked" aria-pressed="false"><span class="tab-dot bad" aria-hidden="true"></span>Blocked</button>
+<button type="button" class="tab" data-filter="active" aria-pressed="false"><span class="tab-dot active" aria-hidden="true"></span>In flight</button>
+<button type="button" class="tab" data-filter="green" aria-pressed="false"><span class="tab-dot ok" aria-hidden="true"></span>Green</button>
+</div>
+<label class="search-box" aria-label="Filter changes">
+<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+<input type="search" id="changeSearch" placeholder="Filter ticket, state, gate..." autocomplete="off">
+<span class="search-kbd" aria-hidden="true">/</span>
+</label>
+</div>
+
 <section class="card shine">
 <div class="card-head">
-<h2>Changes</h2>
-<span class="pill">{{.Stats.Total}} total</span>
+<h2>Change ledger</h2>
+<span class="card-meta mono" id="rowCount">{{.Stats.Total}} total</span>
 </div>
 <div class="card-body flush">
 {{- if .Rows}}
 <div class="scroll">
 <table>
 <thead>
-<tr><th scope="col">Change</th><th scope="col">State</th><th scope="col">Gate</th><th scope="col">Open findings</th><th scope="col">Version</th></tr>
+<tr><th scope="col">Change</th><th scope="col">Stage</th><th scope="col">Merge gate</th><th scope="col">Open findings</th><th scope="col">Version</th><th scope="col" aria-label="Open"></th></tr>
 </thead>
-<tbody>
+<tbody id="changeRows">
 {{- range .Rows}}
-<tr>
-<td><a href="/changes/{{.ID}}">{{.Ticket}}</a></td>
-<td><span class="pill" data-status="{{.State}}">{{.State}}</span></td>
-<td><span class="pill" data-status="{{.Gate}}">{{.Gate}}</span></td>
-<td class="mono num">{{.OpenFindings}}</td>
+<tr data-gate="{{.Gate}}" data-state="{{.State}}" data-search="{{.Ticket}} {{.State}} {{.Gate}}">
+<td><a class="ticket-link" href="/changes/{{.ID}}">{{.Ticket}}</a></td>
+<td><span class="stage-chip" data-status="{{.State}}">{{.State}}</span></td>
+<td><span class="verdict-chip" data-status="{{.Gate}}"><span class="mark" aria-hidden="true">{{if eq .Gate "blocked"}}✕{{else if eq .Gate "green"}}✓{{else}}◔{{end}}</span>{{.Gate}}</span></td>
+<td><span class="findings-count num" data-nonzero="{{gt .OpenFindings 0}}">{{.OpenFindings}}</span></td>
 <td class="mono num">v{{.Version}}</td>
+<td><a class="row-arrow" href="/changes/{{.ID}}" aria-label="Inspect {{.Ticket}}">→</a></td>
 </tr>
 {{- end}}
 </tbody>
 </table>
 </div>
+<p class="empty" id="noMatches" hidden>No changes match the current filter.</p>
 {{- else}}
 <p class="empty">No changes in the log yet.</p>
 {{- end}}
 </div>
 </section>
 </main>
+</div>
 <script src="/assets/dashboard.js" defer></script>
 </body>
 </html>
@@ -107,6 +134,10 @@ const detailHTML = `<!doctype html>
 <link rel="stylesheet" href="/assets/dashboard.css">
 </head>
 <body>
+<div class="hero-band">
+<div class="hero-art" aria-hidden="true">
+<img src="/assets/temple-hero.webp" alt="">
+</div>
 <nav class="top" aria-label="Heimdall navigation">
 <div class="wrap">
 <a class="brand" href="/">
@@ -129,12 +160,17 @@ const detailHTML = `<!doctype html>
 
 <header class="page-head">
 <div class="wrap">
+<div class="head-row">
+<div>
 <p class="eyebrow">{{.D.Repo}}</p>
 <h1>{{.D.Ticket}}</h1>
+</div>
+<a class="hero-btn" href="/changes/{{.D.ID}}/report">Review report →</a>
+</div>
 <dl class="facts">
 <div class="fact"><dt>Repository</dt><dd class="mono">{{.D.Repo}}</dd></div>
 <div class="fact"><dt>State</dt><dd id="state">{{.D.State}}</dd></div>
-<div class="fact"><dt>Gate</dt><dd><span class="pill" id="gate" data-status="{{.D.Gate.Status}}">{{.D.Gate.Status}}</span></dd></div>
+<div class="fact"><dt>Gate</dt><dd><span class="verdict-chip" id="gate" data-status="{{.D.Gate.Status}}">{{.D.Gate.Status}}</span></dd></div>
 <div class="fact"><dt>Version</dt><dd class="mono num" id="version">{{.D.Version}}</dd></div>
 <div class="fact"><dt>Last event</dt><dd class="mono">{{.Updated}}</dd></div>
 </dl>
@@ -143,7 +179,9 @@ const detailHTML = `<!doctype html>
 {{- end}}
 </div>
 </header>
+</div>
 
+<div class="workspace">
 <main class="wrap">
 <p id="live" class="live" data-stream="{{.Stream}}" data-after="{{.D.Version}}"><span class="dot-live" aria-hidden="true"></span><span id="live-status">Live updates: connecting</span></p>
 
@@ -157,7 +195,7 @@ const detailHTML = `<!doctype html>
 </div>
 <div class="card-body">
 {{- if .D.Blockers}}
-<ul class="list-clean">
+<ul class="list-clean blockers">
 {{- range .D.Blockers}}
 <li>{{.}}</li>
 {{- end}}
@@ -182,7 +220,7 @@ const detailHTML = `<!doctype html>
 <thead><tr><th scope="col">Reviewer</th><th scope="col">Status</th></tr></thead>
 <tbody>
 {{- range .D.Reviewers}}
-<tr><td>{{.Name}}</td><td><span class="pill" data-status="{{.Status}}">{{.Status}}</span></td></tr>
+<tr><td>{{.Name}}</td><td><span class="stage-chip" data-status="{{.Status}}">{{.Status}}</span></td></tr>
 {{- end}}
 </tbody>
 </table>
@@ -207,8 +245,8 @@ const detailHTML = `<!doctype html>
 {{- range .D.Findings}}
 <tr>
 <td class="mono">{{.Ref}}</td>
-<td><span class="pill" data-status="{{.Tier}}">{{.Tier}}</span></td>
-<td><span class="pill" data-status="{{.State}}">{{.State}}</span></td>
+<td><span class="verdict-chip" data-status="{{.Tier}}">{{.Tier}}</span></td>
+<td><span class="stage-chip" data-status="{{.State}}">{{.State}}</span></td>
 <td>{{.By}}</td>
 </tr>
 {{- end}}
@@ -256,6 +294,7 @@ const detailHTML = `<!doctype html>
 </div>
 </section>
 </main>
+</div>
 <script src="/assets/dashboard.js" defer></script>
 </body>
 </html>

@@ -52,11 +52,21 @@ run() {
 }
 
 echo "deploy: build linux/$DEPLOY_ARCH release $tag"
-run env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall-server" ./cmd/heimdall-server
-run env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall" ./cmd/heimdall
+if [[ "$dry_run" == 1 ]]; then
+	run env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall-server" ./cmd/heimdall-server
+	run env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall" ./cmd/heimdall
+else
+	env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall-server" ./cmd/heimdall-server &
+	pid_server=$!
+	env CGO_ENABLED=0 GOOS=linux GOARCH="$DEPLOY_ARCH" go build -trimpath -ldflags='-s -w' -o "$artifact/bin/heimdall" ./cmd/heimdall &
+	pid_cli=$!
+	wait "$pid_server"
+	wait "$pid_cli"
+fi
 cp deploy/compose.yaml "$artifact/deploy/compose.yaml"
 cp deploy/compose.release.yaml "$artifact/deploy/compose.release.yaml"
 cp deploy/Dockerfile.release "$artifact/deploy/Dockerfile.release"
+cp deploy/Dockerfile.release.dockerignore "$artifact/deploy/Dockerfile.release.dockerignore"
 cp -R deploy/agents "$artifact/deploy/"
 cp deploy/graphiti/config.yaml "$artifact/deploy/graphiti/config.yaml"
 cp "$DEPLOY_CONFIG" "$artifact/deploy/heimdall.toml"
@@ -79,7 +89,7 @@ import tarfile
 
 root, output = sys.argv[1:]
 with open(output, "wb") as raw:
-    with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as compressed:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=6) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
             paths = []
             for top in ("RELEASE", "bin", "deploy", "skills", "testdata"):

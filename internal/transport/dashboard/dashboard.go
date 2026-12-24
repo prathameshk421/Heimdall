@@ -77,6 +77,8 @@ func staticFile(name string) (file, contentType string, ok bool) {
 		return "assets/report.css", "text/css; charset=utf-8", true
 	case "report.js":
 		return "assets/report.js", "text/javascript; charset=utf-8", true
+	case "temple-hero.webp":
+		return "assets/temple-hero.webp", "image/webp", true
 	}
 	return "", "", false
 }

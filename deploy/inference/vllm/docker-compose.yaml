@@ -2,6 +2,13 @@ services:
   vllm:
     image: vllm/vllm-openai:latest
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:8000:8000"
     environment:

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func (s *server) database(ctx context.Context, t *testing.T) database {
 func (s *server) emptyDatabase(ctx context.Context, t *testing.T) database {
 	t.Helper()
 	s.created++
-	name := fmt.Sprintf("heimdall_%d", s.created)
+	name := fmt.Sprintf("heimdall_%d_%d", os.Getpid(), eventSeq.Add(1))
 
 	admin, err := pgx.Connect(ctx, s.dsn)
 	require.NoError(t, err)
@@ -64,7 +65,17 @@ func (s *server) emptyDatabase(ctx context.Context, t *testing.T) database {
 	dsn := u.String()
 	pool, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() {
+		pool.Close()
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		conn, cerr := pgx.Connect(cleanCtx, s.dsn)
+		if cerr != nil {
+			return
+		}
+		_, _ = conn.Exec(cleanCtx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
+		_ = conn.Close(cleanCtx)
+	})
 	return database{dsn: dsn, pool: pool}
 }
 

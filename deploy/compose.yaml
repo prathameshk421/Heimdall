@@ -15,6 +15,12 @@
 
 name: heimdall
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   heimdall-server:
     build:
@@ -24,6 +30,17 @@ services:
     command: ["--config", "/etc/heimdall/heimdall.toml"]
     # The blob store path is relative (.heimdall/blobs), so the working directory is a durable named volume.
     working_dir: /var/lib/heimdall
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    environment:
+      GOMEMLIMIT: "192MiB"
+      GOGC: "75"
     # The server gets only the narrow sandbox API socket. The host container-engine socket is never mounted.
     group_add:
       - "${HEIMDALL_RUNNER_GID:?set HEIMDALL_RUNNER_GID to the runner socket group id}"
@@ -68,10 +85,11 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "printf 'GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' | nc -w 3 127.0.0.1 8080 | grep -q '\"status\":\"ok\"'"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+    logging: *default-logging
     restart: unless-stopped
 
   # The config allows plain http only for a loopback host, so the server calls Switch at 127.0.0.1:8000. This sidecar
@@ -80,13 +98,31 @@ services:
     image: alpine/socat:1.8.0.3
     command: ["TCP-LISTEN:8000,fork,reuseaddr,bind=127.0.0.1", "TCP:switch:8000"]
     network_mode: "service:heimdall-server"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 24m
+    pids_limit: 32
     # It shares the server's network namespace, so a server restart leaves it on a dead one: restart it too.
     depends_on: {heimdall-server: {condition: service_started, restart: true}}
+    logging: *default-logging
     restart: unless-stopped
 
   postgres:
     # Same major version as the component-test image in internal/testkit/postgres.
     image: postgres:16.15-alpine
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=40
     environment:
       POSTGRES_DB: heimdall
       POSTGRES_USER: heimdall
@@ -97,10 +133,11 @@ services:
     networks: [core]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U heimdall -d heimdall"]
-      interval: 5s
-      timeout: 5s
+      interval: 3s
+      timeout: 3s
       retries: 20
-      start_period: 5s
+      start_period: 3s
+    logging: *default-logging
     restart: unless-stopped
 
   falkordb:
@@ -114,10 +151,11 @@ services:
     networks: [memory]
     healthcheck:
       test: ["CMD", "redis-cli", "-p", "6379", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
+      interval: 5s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    logging: *default-logging
     restart: unless-stopped
 
   graphiti:
@@ -146,10 +184,11 @@ services:
         condition: service_started
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 8
+      start_period: 15s
+    logging: *default-logging
     restart: unless-stopped
 
   embeddings:
@@ -163,6 +202,7 @@ services:
     volumes:
       - embeddings_data:/data
     networks: [memory]
+    logging: *default-logging
     restart: unless-stopped
 
 networks:

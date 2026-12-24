@@ -4,6 +4,13 @@ services:
   spanner-omni:
     image: us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r4-lts.1
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command: ["start-single-server"]
     ports:
       - "127.0.0.1:15000:15000" # Spanner Omni gRPC (with grpc.health.v1.Health/Check)
@@ -18,6 +25,13 @@ services:
   spannercg-mcp:
     image: node:22-slim
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       - spanner-omni
     ports:

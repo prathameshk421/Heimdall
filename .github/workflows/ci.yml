@@ -5,25 +5,103 @@ on:
     branches: [main, heimdall-build]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 jobs:
-  ci:
+  # Fast static analysis: formatting, go vet, architecture boundary check, golangci-lint, and Action workflow lint.
+  lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0   # gitleaks scans the whole history, not only the last commit
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             tools.sum
-      - name: ci
-        run: make ci
+            tools-action.sum
+      - name: format, vet, arch, lint, action-lint
+        run: make fmt-check vet arch lint action-lint
+
+  # Full unit and contract test suite under -race (single pass; no redundant non-race pass before -race).
+  test-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools.sum
+      - name: unit and contract tests (-race)
+        run: bash scripts/gotest.sh -race -count=1 -timeout 90s ./...
+
+  # Component tests against one RAM-backed PostgreSQL 16 service container (each test creates its own isolated database).
+  test-component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: heimdall
+          POSTGRES_USER: heimdall
+          POSTGRES_PASSWORD: heimdall
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U heimdall -d heimdall"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 20
+    env:
+      HEIMDALL_TEST_PG_DSN: postgres://heimdall:heimdall@127.0.0.1:5432/heimdall?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools.sum
+      - name: component tests (-race -tags component)
+        run: |
+          mapfile -t pkgs < <(grep -rl '//go:build.*component' --include='*_test.go' ./cmd ./internal | xargs -r -n1 dirname | sort -u)
+          test "${#pkgs[@]}" -gt 0 || { echo "ci: no component test packages found" >&2; exit 1; }
+          bash scripts/gotest.sh -race -count=1 -tags component "${pkgs[@]}"
+
+  # Supply chain & guardrails: rule self-tests, harness tests & drift check, script tests, govulncheck, and full-history gitleaks.
+  security:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # gitleaks scans the whole history, not only the last commit
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools.sum
+      - name: self-tests, harness, scripts, govulncheck, gitleaks
+        run: make lint-selftest harness-test harness-check scripts-test vuln secrets
 
   # Linux runs the full suite above. This job proves the setup CLI on macOS and Windows: every binary builds, the
   # Action mode setup and skill tests pass, and the real binary runs. Team-mode operator commands manage Unix owner-only
@@ -34,7 +112,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       CGO_ENABLED: "0"
     defaults:
@@ -48,18 +126,17 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: build every binary
-        run: go build ./cmd/...
-      - name: test the domain rules and the setup commands
+      - name: build every binary and run the setup CLI
         run: |
-          go test -count=1 ./internal/domain/...
-          go test -count=1 -run 'TestActionInit|TestPinWorkflow|TestModelSettings|TestWriteActionFiles|TestPinRef|TestDigest' ./cmd/heimdall/
-      - name: run the setup CLI
-        run: |
-          cli="./heimdall-cli$(go env GOEXE)"
-          go build -o "$cli" ./cmd/heimdall
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -o "$RUNNER_TEMP/bin/" ./cmd/...
+          cli="$RUNNER_TEMP/bin/heimdall$(go env GOEXE)"
           "$cli" version
           "$cli" skill install -dir "$RUNNER_TEMP/skills"
           test -s "$RUNNER_TEMP/skills/heimdall-setup/SKILL.md"
           mkdir -p "$RUNNER_TEMP/repo"
           "$cli" action init -repo octo/demo -dir "$RUNNER_TEMP/repo" -ref 0123456789abcdef0123456789abcdef01234567
+      - name: test the domain rules and the setup commands
+        run: |
+          go test -count=1 ./internal/domain/...
+          go test -count=1 -run 'TestActionInit|TestPinWorkflow|TestModelSettings|TestWriteActionFiles|TestPinRef|TestDigest' ./cmd/heimdall/

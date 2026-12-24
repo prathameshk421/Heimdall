@@ -1,4 +1,4 @@
-// Heimdall Operations Board client script: theme toggle (synced with localStorage) and live SSE event stream.
+// Heimdall Operations Board client script: theme toggle, instant ledger filter/search, and live SSE stream.
 // The server sends one "change" event for each new log event; this script only sets textContent (strict CSP).
 (function () {
   "use strict";
@@ -21,6 +21,58 @@
       document.documentElement.dataset.theme = next;
       try { localStorage.setItem("theme", next); } catch (e) {}
     });
+  }
+
+  // Instant filter tabs & keyboard-accessible search on the change ledger.
+  var rowsBody = document.getElementById("changeRows");
+  if (rowsBody) {
+    var rows = Array.prototype.slice.call(rowsBody.querySelectorAll("tr"));
+    var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab[data-filter]"));
+    var search = document.getElementById("changeSearch");
+    var countEl = document.getElementById("rowCount");
+    var emptyEl = document.getElementById("noMatches");
+    var activeFilter = "all";
+
+    var applyFilter = function () {
+      var q = search ? search.value.trim().toLowerCase() : "";
+      var visible = 0;
+      rows.forEach(function (tr) {
+        var gate = (tr.getAttribute("data-gate") || "").toLowerCase();
+        var hay = (tr.getAttribute("data-search") || "").toLowerCase();
+        var matchTab =
+          activeFilter === "all" ||
+          (activeFilter === "blocked" && gate === "blocked") ||
+          (activeFilter === "green" && (gate === "green" || gate === "passed")) ||
+          (activeFilter === "active" && gate !== "blocked" && gate !== "green" && gate !== "passed");
+        var matchQuery = !q || hay.indexOf(q) !== -1;
+        var show = matchTab && matchQuery;
+        tr.hidden = !show;
+        if (show) { visible++; }
+      });
+      if (countEl) {
+        countEl.textContent = visible === rows.length ? rows.length + " total" : visible + " of " + rows.length;
+      }
+      if (emptyEl) {
+        emptyEl.hidden = visible !== 0;
+      }
+    };
+
+    tabs.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        activeFilter = btn.getAttribute("data-filter") || "all";
+        tabs.forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+        applyFilter();
+      });
+    });
+    if (search) {
+      search.addEventListener("input", applyFilter);
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "/" && document.activeElement !== search && !ev.metaKey && !ev.ctrlKey) {
+          ev.preventDefault();
+          search.focus();
+        }
+      });
+    }
   }
 
   var live = document.getElementById("live");

@@ -1,0 +1,3 @@
+# BuildKit reads this file alongside Dockerfile.release. Only the prebuilt static binary enters the build context.
+*
+!bin/heimdall-server
