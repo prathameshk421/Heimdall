@@ -61,6 +61,8 @@ func newReviewMoat(d deps, ad adapters, history reviewlearn.History, blobs ports
 		cg, cgErr := spannercg.New(spannercg.Config{
 			MCPEndpoint:     d.configuration.CodeGraph.MCPEndpoint,
 			GQLEndpoint:     d.configuration.CodeGraph.GQLEndpoint,
+			CLIBinary:       d.configuration.CodeGraph.CLIBinary,
+			WorkDir:         d.configuration.CodeGraph.WorkDir,
 			SyncBinary:      d.configuration.CodeGraph.SyncBinary,
 			SpannerInstance: d.configuration.CodeGraph.SpannerInstance,
 			SpannerDatabase: d.configuration.CodeGraph.SpannerDatabase,

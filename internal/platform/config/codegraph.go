@@ -11,6 +11,8 @@ type CodeGraphConfig struct {
 	Provider        string
 	MCPEndpoint     string
 	GQLEndpoint     string
+	CLIBinary       string
+	WorkDir         string
 	SyncBinary      string
 	SpannerInstance string
 	SpannerDatabase string
@@ -20,6 +22,8 @@ type fileCodeGraph struct {
 	Provider         *string `toml:"provider"`
 	MCPEndpoint      *string `toml:"mcp_endpoint"`
 	GQLEndpoint      *string `toml:"gql_endpoint"`
+	CLIBinary        *string `toml:"cli_binary"`
+	WorkDir          *string `toml:"work_dir"`
 	SyncBinary       *string `toml:"sync_binary"`
 	SpannerInstance  *string `toml:"spanner_instance"`
 	SpannerDatabase  *string `toml:"spanner_database"`
@@ -46,14 +50,17 @@ func addCodeGraph(cfg *Config, raw *fileCodeGraph) []error {
 	if err != nil {
 		errs = append(errs, err)
 	}
-	if provider == "spannercg" && mcpURL == "" && gqlURL == "" {
-		errs = append(errs, fmt.Errorf("code_graph: spannercg requires mcp_endpoint or gql_endpoint"))
+	cliBin := trimOpt(raw.CLIBinary)
+	if provider == "spannercg" && mcpURL == "" && gqlURL == "" && cliBin == "" {
+		errs = append(errs, fmt.Errorf("code_graph: spannercg requires mcp_endpoint, gql_endpoint, or cli_binary"))
 	}
 	if len(errs) == 0 {
 		cfg.CodeGraph = CodeGraphConfig{
 			Provider:        provider,
 			MCPEndpoint:     mcpURL,
 			GQLEndpoint:     gqlURL,
+			CLIBinary:       cliBin,
+			WorkDir:         trimOpt(raw.WorkDir),
 			SyncBinary:      trimOpt(raw.SyncBinary),
 			SpannerInstance: trimOpt(raw.SpannerInstance),
 			SpannerDatabase: trimOpt(raw.SpannerDatabase),

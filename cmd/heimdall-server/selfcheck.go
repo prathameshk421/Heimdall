@@ -116,6 +116,8 @@ func bootSelfCheck(ctx context.Context, d deps, ad adapters, blobs ports.BlobSto
 		if cg, cgErr := spannercg.New(spannercg.Config{
 			MCPEndpoint: d.configuration.CodeGraph.MCPEndpoint,
 			GQLEndpoint: d.configuration.CodeGraph.GQLEndpoint,
+			CLIBinary:   d.configuration.CodeGraph.CLIBinary,
+			WorkDir:     d.configuration.CodeGraph.WorkDir,
 			HTTP:        d.httpClient,
 		}); cgErr == nil {
 			probes = append(probes, dependency{
