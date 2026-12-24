@@ -85,6 +85,7 @@ func runInferenceDetect(args []string, stdout, stderr io.Writer, hc *http.Client
 }
 
 func printEngineInfo(w io.Writer, info inference.EngineInfo) {
+	_, _ = io.WriteString(w, "HEIMDALL · INFERENCE DETECT\n────────────────────────────────────────────────────\n")
 	_, _ = fmt.Fprintf(w, "Backend:        %s\n", info.Backend)
 	_, _ = fmt.Fprintf(w, "Base URL:       %s\n", info.BaseURL)
 	_, _ = fmt.Fprintf(w, "Models:         %s\n", strings.Join(info.Models, ", "))
@@ -157,6 +158,7 @@ func runInferenceBench(args []string, stdout, stderr io.Writer, hc *http.Client)
 }
 
 func printBenchReport(w io.Writer, rep inference.BenchReport) {
+	_, _ = io.WriteString(w, "HEIMDALL · INFERENCE BENCH\n────────────────────────────────────────────────────\n")
 	_, _ = fmt.Fprintf(w, "Backend:          %s\n", rep.Backend)
 	_, _ = fmt.Fprintf(w, "Model:            %s\n", rep.Model)
 	_, _ = fmt.Fprintf(w, "Cold TTFT:        %s\n", rep.ColdTTFT.Round(time.Millisecond))

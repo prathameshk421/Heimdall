@@ -176,9 +176,18 @@ type edge struct {
 	signOut   string
 }
 
+// listStats summarizes the board for the top frosted KPI strip.
+type listStats struct {
+	Total        int
+	Blocked      int
+	Ready        int
+	OpenFindings int
+}
+
 // listPage is the data of the list page.
 type listPage struct {
 	Rows    []appdashboard.ChangeSummary
+	Stats   listStats
 	SignOut string
 }
 
@@ -224,7 +233,17 @@ func (e *edge) listChanges(w http.ResponseWriter, r *http.Request) {
 		e.fail(w, r, "list changes", err)
 		return
 	}
-	e.render(w, r, e.list, listPage{Rows: rows, SignOut: e.signOut})
+	stats := listStats{Total: len(rows)}
+	for _, row := range rows {
+		stats.OpenFindings += row.OpenFindings
+		switch row.Gate {
+		case "blocked":
+			stats.Blocked++
+		case "green", "passed":
+			stats.Ready++
+		}
+	}
+	e.render(w, r, e.list, listPage{Rows: rows, Stats: stats, SignOut: e.signOut})
 }
 
 func (e *edge) changeDetail(w http.ResponseWriter, r *http.Request) {
