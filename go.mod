@@ -2,7 +2,7 @@ module github.com/prathameshk421/flip_the_switch_hackathon
 
 go 1.27.3
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	filippo.io/age v1.3.2
