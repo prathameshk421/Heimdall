@@ -12,8 +12,16 @@ Upgraded Heimdall with two major capabilities across both Action mode and Server
    - New `ports.CodeGraph` port (`internal/ports/codegraph.go`) and `internal/adapters/spannercg` adapter: JSON-RPC 2.0 MCP client (`spannercg_explore`, `spannercg_list_repos`), parameterized ISO GQL query builders (`BuildBlastRadiusGQL`, `BuildAffectedTestsGQL`) for multi-hop callers, cross-repo dependents, and polyglot affected tests, and safe non-shell `spannercg sync` (`--scip` support).
    - Wired into Action-mode proof reviewer (`internal/app/action/proof_codegraph.go`, `proof_review.go`, `cmd/heimdall/action_proof.go` via `HEIMDALL_SPANNERCG_ENDPOINT`) with static prompt blast-radius injection + `explore_code_graph` tool; wired into Server-mode review briefs (`internal/platform/config/codegraph.go`, `cmd/heimdall-server/review_brief.go` via `[code_graph]`) as a hybrid graph preserving `RemovedStrings` and graceful fallback; added `deploy/spannercg/` (Spanner Omni Developer Edition Compose + Cloud Spanner Enterprise guide).
 
-**Evidence:** `make fast` exit 0 (`fmt-check`, `vet`, `archcheck` 125 packages, `golangci-lint` 0 issues, `actionlint` + `zizmor` 0 findings, 5,193 unit tests in 19.5s); `go test -race` passed on `internal/adapters/inference`, `internal/adapters/spannercg`, `internal/app/agentloop`, `internal/app/action`, `internal/platform/config`, `cmd/heimdall`.
-**Not verified:** live runs against a real vLLM GPU cluster, real `llama-server`, real `magnitude serve`, or a live Spanner Omni / Cloud Spanner Enterprise `spannercg` instance (no GPU cluster or VM running in this session).
+   - Adaptive KV-cache backpressure (`internal/adapters/inference/pressure.go`: `PressureGuard` shedding with typed `ModelErrorRateLimited` + `RetryAfter` on vLLM `gpu_cache_usage_perc >= 0.85` / waiting queue >= 16 or llama.cpp 0 free slots) + cumulative `Client.Stats()` telemetry; SpannerCG boot self-check in `cmd/heimdall-server/selfcheck.go`; full architecture & sandbox trust-boundary doc in `docs/INFERENCE_AND_GRAPH_ARCH.md`.
+
+**Evidence:**
+- Local verification: `make fast` exit 0 (`fmt-check`, `vet`, `archcheck` 125 packages, `golangci-lint` 0 issues, `actionlint` + `zizmor` 0 findings, 5,193+ unit tests); `go test -race` passed on all inference, spannercg, agentloop, action, config, and CLI packages.
+- **Live VM verification (`heimdall-vm`, `r6a.large` 16 GiB RAM, CPU-only):**
+  - `llama.cpp` (`ghcr.io/ggml-org/llama.cpp:server`, `Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M`, `-c 16384 -np 2 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics`):
+    - `heimdall inference detect -url http://127.0.0.1:8081/v1` → detected `Backend: llamacpp`, `Context Window: 8192 tokens`, `KV Slots: 2 free / 2 total`.
+    - `heimdall inference bench` → **Cold TTFT `53.209s` → Warm TTFT `4.977s` (`10.69x` speedup), Warm Cache Hit `92.0%`, Decode Speed `6.1 tok/s`** (`Tool Call Valid: false` on 3B Q4_K_M; larger 7B/32B model recommended for reliable tool schemas).
+  - Spanner Omni (`gcr.io/cloud-spanner-emulator/emulator:latest` on `:9010/:9020`) + `@google-cloud/spannercg` CLI verified running on `heimdall-vm`.
+- **Not verified live:** GPU vLLM cluster, `magnitude serve`, full `spannercg index` + `spannercg_explore` query round-trip on a live repo.
 
 ## Website v10 "Temple" (Nov 27, 2026, branch `heimdall-build`)
 

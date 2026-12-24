@@ -12,6 +12,7 @@ import (
 
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/graphiti"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/rootlessrunner"
+	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/spannercg"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/outbox"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/taskinput"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/domain/change"
@@ -103,14 +104,27 @@ func bootSelfCheck(ctx context.Context, d deps, ad adapters, blobs ports.BlobSto
 	if err != nil {
 		return selfCheck{}, fmt.Errorf("build knowledge probe: %w", err)
 	}
-	check := runSelfCheck(ctx, d.logger, selfCheckTimeout, []dependency{
+	probes := []dependency{
 		// Every profile tool reaches the runner: propose reads its image allowlist, trial runs a job, promote syncs.
 		{name: "runner", tools: []string{"run_check", "propose_profile", "promote_profile"},
 			reason: "runner unreachable", probe: runnerProbe(ad.runner(blobs))},
 		{name: "code host", tools: []string{"read_code", "search_code", "find_symbol"},
 			reason: "code host unreachable", probe: codeHostProbe(ad.vcs, ad.repos)},
 		{name: "knowledge search", tools: []string{"ask_knowledge"}, reason: "knowledge search unreachable", probe: memory.Ping},
-	})
+	}
+	if d.configuration.CodeGraph.Provider == "spannercg" {
+		if cg, cgErr := spannercg.New(spannercg.Config{
+			MCPEndpoint: d.configuration.CodeGraph.MCPEndpoint,
+			GQLEndpoint: d.configuration.CodeGraph.GQLEndpoint,
+			HTTP:        d.httpClient,
+		}); cgErr == nil {
+			probes = append(probes, dependency{
+				name: "spannercg", tools: []string{"spannercg_graph"},
+				reason: "spannercg unreachable (falling back to local code graph)", probe: cg.Ping,
+			})
+		}
+	}
+	check := runSelfCheck(ctx, d.logger, selfCheckTimeout, probes)
 	if d.configuration.CardsDir == "" {
 		check.turnOff(ctx, d.logger, "read_card", "cards_dir is not configured")
 	}

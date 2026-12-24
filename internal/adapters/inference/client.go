@@ -44,16 +44,28 @@ type Client struct {
 	HTTP           *http.Client
 	Clock          ports.Clock
 	Pool           *SessionSlotPool
+	Pressure       *PressureGuard
 	Prices         map[string]Price
 	Stream         *bool // nil uses the backend profile default
 	RequestTimeout time.Duration
+
+	stats clientStats
 }
 
-// Complete implements ports.ModelChat with streaming SSE, backend-specific KV-cache optimizations, slot pinning,
-// reasoning round-tripping, and tool_choice fallback.
+// Stats returns cumulative inference telemetry (requests, cache hit rate, repetition aborts, pressure sheds).
+func (c *Client) Stats() StatsSnapshot {
+	return c.stats.snapshot()
+}
+
+// Complete implements ports.ModelChat with adaptive KV-cache backpressure, streaming SSE, backend-specific KV-cache
+// optimizations, slot pinning, reasoning round-tripping, and tool_choice fallback.
 func (c *Client) Complete(parent context.Context, req ports.ModelRequest) (ports.ModelResponse, error) {
 	if strings.TrimSpace(req.Model) == "" || len(req.Messages) == 0 {
 		return ports.ModelResponse{}, errors.New("inference request is incomplete")
+	}
+	if err := c.Pressure.Check(parent); err != nil {
+		c.stats.pressureSheds.Add(1)
+		return ports.ModelResponse{}, err
 	}
 	key, err := resolveKey(c.Secrets, c.KeyName)
 	if err != nil {
@@ -64,19 +76,36 @@ func (c *Client) Complete(parent context.Context, req ports.ModelRequest) (ports
 		return ports.ModelResponse{}, fmt.Errorf("acquire inference concurrency slot: %w", err)
 	}
 	defer release()
+	c.stats.totalReqs.Add(1)
 
 	prof := ProfileFor(c.effectiveBackend())
 	choice := resolveToolChoice(req, prof)
 	answer, err := c.send(parent, req, key, prof, choice)
-	if choice != ports.ModelToolChoiceRequired || !isRefusedToolChoice(err) {
-		return answer, err
+	if choice == ports.ModelToolChoiceRequired && isRefusedToolChoice(err) {
+		retryAns, retryErr := c.send(parent, req, key, prof, ports.ModelToolChoiceAuto)
+		if retryErr != nil {
+			if errors.Is(retryErr, ErrRepetitionLoop) {
+				c.stats.repAborts.Add(1)
+			}
+			return retryAns, fmt.Errorf("inference fell back to tool_choice auto after required was refused (%s): %w", err.Error(), retryErr)
+		}
+		retryAns.Fallback = "tool_choice required refused: " + err.Error()
+		c.recordStats(retryAns.Usage)
+		return retryAns, nil
 	}
-	retryAns, retryErr := c.send(parent, req, key, prof, ports.ModelToolChoiceAuto)
-	if retryErr != nil {
-		return retryAns, fmt.Errorf("inference fell back to tool_choice auto after required was refused (%s): %w", err.Error(), retryErr)
+	if errors.Is(err, ErrRepetitionLoop) {
+		c.stats.repAborts.Add(1)
 	}
-	retryAns.Fallback = "tool_choice required refused: " + err.Error()
-	return retryAns, nil
+	if err == nil {
+		c.recordStats(answer.Usage)
+	}
+	return answer, err
+}
+
+func (c *Client) recordStats(u ports.ModelUsage) {
+	c.stats.inputTokens.Add(u.InputTokens)
+	c.stats.cachedTokens.Add(u.CachedInputTokens)
+	c.stats.outputTokens.Add(u.OutputTokens)
 }
 
 func (c *Client) effectiveBackend() Backend {

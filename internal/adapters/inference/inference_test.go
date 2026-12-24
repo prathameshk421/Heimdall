@@ -279,3 +279,55 @@ func TestRunBenchmarkMeasuresWarmCacheAndToolValidity(t *testing.T) {
 	assert.InDelta(t, 0.8, rep.WarmCacheHitRate, 1e-6)
 	assert.Empty(t, rep.Recommendations)
 }
+
+func TestPressureGuardShedsOnHighKVCacheOrBusySlots(t *testing.T) {
+	t.Parallel()
+	t.Run("vllm high kv cache sheds", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				_, _ = io.WriteString(w, `{"data":[{"id":"m"}]}`)
+			case "/metrics":
+				_, _ = io.WriteString(w, "vllm:gpu_cache_usage_perc 0.92\nvllm:num_requests_waiting 2\n")
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		guard := inference.NewPressureGuard(inference.PressureConfig{
+			BaseURL: srv.URL + "/v1", Backend: inference.BackendVLLM, HTTP: srv.Client(), MaxGPUCacheUsage: 0.85,
+		})
+		client := &inference.Client{BaseURL: srv.URL + "/v1", Backend: inference.BackendVLLM, HTTP: srv.Client(), Pressure: guard}
+		_, err := client.Complete(context.Background(), ports.ModelRequest{
+			Model: "m", Messages: []ports.ModelMessage{{Role: ports.ModelRoleUser, Content: "hi"}},
+		})
+		var me *ports.ModelError
+		require.ErrorAs(t, err, &me)
+		assert.Equal(t, ports.ModelErrorRateLimited, me.Kind)
+		assert.Greater(t, me.RetryAfter, time.Duration(0))
+		assert.Equal(t, int64(1), client.Stats().PressureSheds)
+	})
+
+	t.Run("llamacpp zero free slots sheds", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				_, _ = io.WriteString(w, `{"data":[{"id":"m"}]}`)
+			case "/slots":
+				_, _ = io.WriteString(w, `[{"id":0,"n_ctx":8192,"is_processing":true},{"id":1,"n_ctx":8192,"is_processing":true}]`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		guard := inference.NewPressureGuard(inference.PressureConfig{
+			BaseURL: srv.URL + "/v1", Backend: inference.BackendLlamaCpp, HTTP: srv.Client(),
+		})
+		err := guard.Check(context.Background())
+		var me *ports.ModelError
+		require.ErrorAs(t, err, &me)
+		assert.Equal(t, ports.ModelErrorRateLimited, me.Kind)
+	})
+}
