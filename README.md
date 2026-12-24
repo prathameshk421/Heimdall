@@ -1,228 +1,208 @@
 <p align="center">
   <a href="https://heimdall-sage.vercel.app">
-    <img src="docs/assets/hero.png" alt="Heimdall: proof before review. A proven finding blocks the merge. Unproven ones are counted." width="100%">
+    <img src="docs/assets/hero.png" alt="Heimdall: self-hosted inference, zero-trust sandboxing, and Google SpannerCG for proof-gated PR review." width="100%">
   </a>
 </p>
 
-<h3 align="center">The self-hosted agent harness for high-volume pull request review.</h3>
+<h3 align="center">Self-hosted AI inference, zero-trust execution sandboxing, and Google SpannerCG code graphs for proof-gated pull request review.</h3>
 
 <p align="center">
-  AI agents review every pull request and write the CI tests your code is missing.<br>
-  Each finding must earn a failing test before it can block a merge. A person approves the exact commit.
+  Run on your own GPU cluster or workstation (<b>vLLM</b>, <b>llama.cpp</b>, <b>Magnitude</b>) with zero code leaving your boundary.<br>
+  Every AI finding must earn a failing test inside an isolated sandbox before it can block a merge.
 </p>
 
 <p align="center">
   <a href="https://github.com/prathameshk421/Heimdall/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/prathameshk421/Heimdall/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
   <a href="go.mod"><img alt="Go 1.27" src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white"></a>
-  <a href="#platforms"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/CLI-Linux%20%7C%20macOS%20%7C%20Windows-555"></a>
+  <a href="docs/INFERENCE_AND_GRAPH_ARCH.md"><img alt="Inference" src="https://img.shields.io/badge/Inference-vLLM%20%7C%20llama.cpp%20%7C%20Magnitude-111827"></a>
+  <a href="deploy/spannercg/README.md"><img alt="Code Graph" src="https://img.shields.io/badge/Code%20Graph-Google%20SpannerCG-4285F4"></a>
   <a href="https://heimdall-sage.vercel.app"><img alt="Website" src="https://img.shields.io/badge/website-heimdall--sage.vercel.app-5b5fc7"></a>
 </p>
 
 <p align="center">
-  <a href="https://heimdall-sage.vercel.app"><b>Website</b></a> ·
-  <a href="https://heimdall-sage.vercel.app/#demo"><b>Demo video</b></a> ·
+  <a href="#inference-engineering"><b>Local & Cluster Inference</b></a> ·
+  <a href="#google-spannercg-code-graph"><b>Google SpannerCG</b></a> ·
+  <a href="#zero-trust-security-sandboxing"><b>Security Sandbox</b></a> ·
   <a href="#quickstart"><b>Quickstart</b></a> ·
-  <a href="#set-it-up-with-your-coding-agent"><b>Agent skill</b></a> ·
-  <a href="#how-it-works"><b>How it works</b></a> ·
+  <a href="#verified-results"><b>Results</b></a> ·
   <a href="docs/README.md"><b>Docs</b></a>
 </p>
 
 ---
 
-Coding agents now write pull requests faster than people can read them. Review bots add more comments, and few of them
-point at a real bug. **Heimdall** is an open-source harness that you run on your own infrastructure. It puts AI review
-agents on every pull request, turns each finding into a test, and lets only the findings that a test proves reach the
-merge decision.
+## Why Heimdall
 
-- **Review at volume.** Independent AI reviewers read each change. Heimdall also ingests the comments of the bots you
-  already use (CodeRabbit, Copilot, Bugbot, Greptile, Macroscope) and checks them the same way.
-- **Real CI tests.** In team mode, an agent writes tests from the ticket before the code exists. A test that passes
-  without the feature is rejected. The tests that survive are pinned and run in CI on every pull request.
-- **Proof, not opinions.** A finding counts only when its test fails twice on the pull request and passes on the fix.
-  Unproven findings are hidden and counted, so a reviewer reads one real bug instead of twelve guesses.
-- **A gate no model can talk past.** Plain Go rules decide the merge. Only a person can approve, on the exact commit.
+Coding agents generate pull requests faster than teams can review them, while cloud review bots drown developers in unproven comments (on 30 merged PRs of `pingdotgg/t3code`, **70% of Bugbot comments were dismissed**). Enterprises also cannot ship proprietary source code to third-party SaaS reviewers or run untrusted PR code on privileged CI runners.
 
-## Quickstart
+**Heimdall** is a single-binary Go infrastructure harness that solves all three:
 
-GitHub Action mode runs inside your repository's own CI: no server, no database. You need admin rights on the
-repository, the [`gh` CLI](https://cli.github.com), [Go 1.27](https://go.dev/dl/), and a key for an OpenAI-compatible
-model endpoint (OpenRouter by default).
+1. **Pure Local & Cluster Inference Engineering** — First-class **vLLM**, **llama.cpp**, and **Magnitude** adapters with KV-cache prefix stability, sticky replica routing, per-session slot pinning, adaptive KV-cache backpressure, SSE streaming, and repetition-loop guards.
+2. **Google SpannerCG Semantic Code Graph** — Compiler-verified multi-language, multi-repository call graphs via **Cloud Spanner Enterprise** or local **Spanner Omni** (zero GCP account required), fused with Heimdall's deterministic contract-string detector.
+3. **Zero-Trust Execution Sandboxing & Deterministic Gate** — Every suspected bug is turned into an executable repro test that runs inside a no-egress sandbox (`70/70` escape probes blocked). Only findings proven by a test that fails twice on the PR and passes on the fix can block a merge — decided by plain Go rules and a human approval on the exact commit.
 
-**1. Build the CLI** (Linux, macOS or Windows):
+---
 
-```bash
-git clone https://github.com/prathameshk421/Heimdall.git && cd Heimdall && CGO_ENABLED=0 go build -o heimdall ./cmd/heimdall
-```
-
-**2. See the plan** for your repository. This changes nothing:
-
-```bash
-./heimdall action init -repo OWNER/REPO -dir PATH/TO/YOUR/CHECKOUT
-```
-
-**3. Apply it.** This creates the GitHub environment and secrets, sets the model, and writes three workflows (pinned
-to the exact Heimdall commit you built) and a shadow-mode `heimdall.yaml` into your checkout:
-
-```bash
-./heimdall action init -repo OWNER/REPO -dir PATH/TO/YOUR/CHECKOUT -apply -model-key-stdin < PATH/TO/KEY_FILE
-```
-
-**4. Merge the files** in your checkout through your normal review. Open any pull request: Heimdall posts
-`heimdall/fast`, `heimdall/proof` and one summary comment. Shadow mode blocks nothing. It shows what *would* block.
-
-On our test repository, `init -apply` took 9 s, and a full install reached its first proof summary in
-**3 min 10 s** ([tracker](docs/product/TRACKER.md)). Options, another model and enforce mode:
-[`deploy/action/README.md`](deploy/action/README.md).
-
-## Set it up with your coding agent
-
-Heimdall ships a setup skill for coding agents such as Claude Code. It walks the agent through both modes, runs every
-check, and never handles your secrets.
-
-```bash
-./heimdall skill install
-```
-
-Then ask your agent: *"Set up Heimdall on OWNER/REPO."* The skill is in
-[`skills/heimdall-setup/SKILL.md`](skills/heimdall-setup/SKILL.md). For other agents, print it with
-`./heimdall skill` or pass `-dir` with your agent's skills folder.
-
-## Demo
-
-[![Watch the 2-minute demo](docs/assets/hook.gif)](https://heimdall-sage.vercel.app/#demo)
-
-A ticket becomes red tests, three independent reviewers find a real double-refund bug, a person types
-`heimdall uphold` in Slack, and the gate turns green only after the fix and a human approval.
-[Watch it (2 min 39 s)](https://heimdall-sage.vercel.app/#demo).
-
-## How it works
+## Architecture
 
 ```mermaid
 flowchart LR
-  T["Ticket<br/>(team mode)"] --> W["Test agent writes<br/>red tests first"]
-  W --> CI["Pinned tests run<br/>in CI on every PR"]
-  PR["Pull request<br/>(person, agent or bot)"] --> R["AI reviewers +<br/>your review bots"]
-  R --> P["Prove each finding:<br/>test fails twice on the PR,<br/>passes on the fix"]
-  P -->|proven| B["Blocks the merge"]
-  P -->|unproven| H["Hidden and counted"]
-  CI --> G{"Gate: plain Go rules<br/>+ human approval<br/>on the exact commit"}
-  B --> G
-  H --> G
+  subgraph Trusted["Heimdall Control Plane (Go, Hexagonal Architecture)"]
+    LOOP["Prefix-Stable Agent Loop<br/>Sorted Tools · Epoch Compaction"]
+    INF["Inference Adapter<br/>vLLM · llama.cpp · Magnitude<br/>Slot Pool · KV Backpressure · SSE"]
+    CG["Google SpannerCG Adapter<br/>MCP · ISO GQL · Native CLI · SCIP Sync<br/>+ Hybrid RemovedStrings Fallback"]
+    GATE["Deterministic Merge Gate<br/>Plain Go Rules · Human Head Approval"]
+  end
+
+  subgraph Sandbox["Zero-Trust Execution Sandbox (Untrusted PR Code)"]
+    SBX["uidsandbox / Rootless Podman<br/>PrivateNetwork=yes · env -i<br/>Read-only Rootfs · Locked /dev/shm"]
+  end
+
+  subgraph Enterprise["Enterprise Surfaces"]
+    GH["GitHub Actions / App"]
+    CHAT["Discord · Telegram · Mattermost · Teams"]
+    JIRA["Jira · PostgreSQL · DSSE Rule Cards"]
+  end
+
+  GH --> LOOP
+  CG -->|Blast Radius + explore_code_graph| LOOP
+  LOOP -->|X-Heimdall-Prefix / id_slot| INF
+  LOOP -->|Repro Test Overlay| SBX
+  SBX -->|Fail x2 on Head, Pass on Fix| GATE
+  GATE --> GH
+  GATE --> CHAT
+  JIRA --> GATE
 ```
 
-### Evidence tiers
+Strict hexagonal boundaries (`domain` → `ports` → `app` → `adapters` → `transport`) are enforced on every commit by [`cmd/archcheck`](cmd/archcheck) (125 packages, zero layer leaks). Deep dive: [`docs/INFERENCE_AND_GRAPH_ARCH.md`](docs/INFERENCE_AND_GRAPH_ARCH.md).
 
-| Tier | Evidence | Can it block a merge? |
+---
+
+## Inference Engineering
+
+Multi-turn coding agents resend the full prompt prefix on every tool step. Naive OpenAI wrappers bust KV caches on every turn and saturate GPUs. Heimdall treats local and cluster inference as a first-class systems problem:
+
+| Engine | Target Hardware | Optimizations Built Into Heimdall |
 |---|---|---|
-| E1 | A test that fails on this commit | Yes |
-| E2 | A deterministic tool result | Yes |
-| E3 | A confirmed fact from team memory | Yes |
-| E4 | Model reasoning | Never alone |
+| **vLLM** | Multi-GPU clusters / Kubernetes (`H100`, `A100`, `L40S`) | Automatic Prefix Caching (`--enable-prefix-caching`), FP8 KV cache (`--kv-cache-dtype fp8`), chunked prefill, sticky replica routing via `X-Heimdall-Prefix` & `X-Heimdall-Session` headers ([`deploy/inference/vllm/k8s.yaml`](deploy/inference/vllm/k8s.yaml)), guided JSON schemas, live Prometheus `/metrics` KV-cache scraping. |
+| **llama.cpp** (`llama-server`) | Single GPU, CPU+GPU, Linux/Mac workstations | `cache_prompt: true`, `SessionSlotPool` LRU **`id_slot` pinning** per agent session, `--kv-unified` cross-slot prefix sharing, Flash Attention (`-fa on`), quantized Q8_0 KV cache, native `timings` telemetry ([`deploy/inference/llamacpp/docker-compose.yaml`](deploy/inference/llamacpp/docker-compose.yaml)). |
+| **Magnitude** (`magnitude serve`) | Single nodes streaming huge MoE models across GPU + RAM + NVMe SSD | Auto-routes to `/inference/v1/chat/completions` (`:10100`), hardware-tuned kernel awareness, SSD-streaming TTFT timeout budgets ([`deploy/inference/magnitude/README.md`](deploy/inference/magnitude/README.md)). |
 
-### Two ways to run it
+**Core runtime guarantees (`internal/adapters/inference/`, `internal/app/agentloop/`):**
+- **Cross-seat & cross-turn prefix caching**: Deterministic tool-schema sorting + immutable static prefix (`System + Tools + SpannerCG Blast Radius + PR Diff`) + epoch-based compaction to a 60% low-water mark (`PrefixStable: true`) so turns between compactions are 100% append-only.
+- **Adaptive KV-cache backpressure (`PressureGuard`)**: Polls vLLM `/metrics` (`gpu_cache_usage_perc >= 0.85`, waiting queue `>= 16`) or llama.cpp `/slots` (`0` free slots) with TTL caching and sheds load with typed `ModelErrorRateLimited` + `RetryAfter` so the loop backs off with jitter instead of OOMing the node.
+- **SSE streaming + repetition-loop abort**: Measures exact TTFT and decode tok/s; aborts immediately (`ErrRepetitionLoop`) if a quantized model enters a repeating token loop.
+- **Zero-dollar token-capped mode**: `ModelPrice{LocalFree: true}` runs self-hosted clusters at `$0` while strictly enforcing `InputTokenCap`, `OutputTokenCap`, `MaxTurns`, and `Deadline`.
+- **Built-in CLI diagnostics**: `heimdall inference detect` auto-discovers your engine and prints the `heimdall.toml` snippet; `heimdall inference bench` measures Cold vs. Warm TTFT, cache hit %, decode tok/s, and tool-call schema validity.
 
-| | **GitHub Action mode** | **Team mode** (self-hosted) |
+---
+
+## Google SpannerCG Code Graph
+
+Heimdall integrates [Google Cloud SpannerCG](https://github.com/cloudspannerecosystem/spannercg) (`internal/ports/codegraph.go`, `internal/adapters/spannercg/`) across Action mode and Server mode:
+
+- **Three native transports**: JSON-RPC 2.0 MCP (`spannercg_explore`, `spannercg_list_repos`), parameterized **ISO GQL** (`BuildBlastRadiusGQL`, `BuildAffectedTestsGQL` for Go, TypeScript, Python, Java, Rust), and direct **`@google-cloud/spannercg` CLI** execution (`explore`, `impact`, `affected`, `sync --scip`) with zero shell interpolation.
+- **Static-prefix blast radius**: Before turn 1, Heimdall injects compiler-verified upstream callers, **cross-repository dependents**, and affected tests into the immutable prompt prefix — cached across all parallel reviewer seats by vLLM/llama.cpp.
+- **1-call agent navigation (`explore_code_graph`)**: Proof reviewers query the graph directly instead of burning 10–15 grep/read turns, cutting tokens and latency dramatically.
+- **Hybrid safety net**: Runs in parallel with Heimdall's deterministic `RemovedStrings` detector (catching deleted env vars, CLI flags, HTTP routes, and JSON keys that symbol graphs miss) and degrades cleanly to the in-memory graph on outage (probed at boot via `/healthz`).
+- **Zero-GCP local/cluster or Enterprise cloud**: Run locally with **Spanner Omni Developer Edition** ([`deploy/spannercg/docker-compose.yaml`](deploy/spannercg/docker-compose.yaml), port `15000`) or point the same config at **Google Cloud Spanner Enterprise**.
+
+---
+
+## Zero-Trust Security Sandboxing
+
+Untrusted PR code never touches your inference cluster, Spanner graph, or credentials:
+
+- **70/70 escape probes blocked** (34 network egress + 36 execution probes) on GitHub-hosted Ubuntu runners ([spike report](docs/product/design/ACTION_MODE_SPIKE.md)).
+- **Complete execution isolation**: `uidsandbox` (Action mode) and `rootlessrunner` (Server mode rootless Podman/Docker over Unix socket) enforce `PrivateNetwork=yes`, `env -i`, read-only rootfs, locked `/dev/shm`, dropped capabilities, and CPU/memory/PID cgroups.
+- **Prompt-injection & secret hygiene**: External review bot comments are isolated inside `<untrusted_claim>` delimiters; `maskJSONSecrets` strips raw, URL-encoded, JSON-escaped, and base64 secret variants from every proof artifact and transcript; policy is always read from the merge base (`TECH_SPEC` invariant 5).
+- **Deterministic merge gate**: Plain Go rules decide the merge. Models supply evidence (E1 failing test, E2 deterministic tool SARIF, E3 signed team memory); model reasoning alone (E4) can never block a merge.
+
+---
+
+## Quickstart
+
+### 1. Build Heimdall (Linux, macOS, Windows)
+```bash
+git clone https://github.com/prathameshk421/Heimdall.git && cd Heimdall
+CGO_ENABLED=0 go build -o heimdall ./cmd/heimdall
+```
+
+### 2. Plug-and-Play Local / Cluster Inference + SpannerCG
+```bash
+# Start vLLM (GPU) or llama.cpp (--kv-unified + Q8 KV cache) + Spanner Omni:
+docker compose -f deploy/inference/vllm/docker-compose.yaml up -d
+docker compose -f deploy/spannercg/docker-compose.yaml up -d
+
+# Auto-detect your engine & benchmark Cold vs. Warm KV cache + tool calls:
+./heimdall inference detect
+./heimdall inference bench -url http://127.0.0.1:8000/v1 -model Qwen/Qwen2.5-Coder-32B-Instruct
+```
+
+### 3. GitHub Action Mode (Zero Server Required)
+```bash
+# Preview the setup plan (read-only):
+./heimdall action init -repo OWNER/REPO -dir PATH/TO/CHECKOUT
+
+# Apply secrets, pinned workflows, and shadow-mode heimdall.yaml:
+./heimdall action init -repo OWNER/REPO -dir PATH/TO/CHECKOUT -apply -model-key-stdin < KEY_FILE
+```
+To run Action mode on a self-hosted GPU runner with local inference and SpannerCG, set `HEIMDALL_MODEL_BACKEND=vllm|llamacpp|magnitude`, `HEIMDALL_MODEL_LOCAL_FREE=true`, and `HEIMDALL_SPANNERCG_ENDPOINT` (or `HEIMDALL_SPANNERCG_MCP_CMD=spannercg`). Full guide: [`deploy/action/README.md`](deploy/action/README.md).
+
+### 4. Enterprise Team Mode (Self-Hosted Server)
+Full server loop with PostgreSQL (hash-chained events + River job queue), Jira red-first acceptance tests, Discord / Telegram / Mattermost / Teams chat commands (via [Switch](https://github.com/sandbox-quantum/switch)), GitHub-verified chat account linking (`/heimdall link`), and DSSE-signed Rule Cards:
+- Config template: [`deploy/heimdall.example.toml`](deploy/heimdall.example.toml)
+- Setup & operations: [`docs/SETUP.md`](docs/SETUP.md) · [`docs/RUNBOOK.md`](docs/RUNBOOK.md) · [`docs/COMPANY_SETUP.md`](docs/COMPANY_SETUP.md)
+
+### Agent Setup Skill
+```bash
+./heimdall skill install
+```
+Installs [`skills/heimdall-setup/SKILL.md`](skills/heimdall-setup/SKILL.md) for Claude Code or other coding agents.
+
+---
+
+## Verified Results
+
+Every claim below is backed by recorded runs (honest `not verified` boundaries in [`docs/PROGRESS.md`](docs/PROGRESS.md)):
+
+| Metric / Verification | Observed Result | Source |
 |---|---|---|
-| Runs in | Your repository's GitHub Actions | Your Linux server |
-| You need | Admin on the repo, a model key | Docker, PostgreSQL, a GitHub App, a model key. Jira and chat are optional |
-| It does | Reviews and proves findings on each PR, posts two checks and one summary | The full loop: red tests from the Jira ticket, independent reviewers, chat commands, the merge gate |
-| Chat | None | Slack, Discord, Telegram, Mattermost, Teams (through [Switch](https://github.com/sandbox-quantum/switch)) |
-| Guide | [`deploy/action/README.md`](deploy/action/README.md) | [`docs/SETUP.md`](docs/SETUP.md) |
+| Live `llama.cpp` KV prefix caching (`heimdall-vm`, Qwen2.5-Coder-3B Q4_K_M) | **Cold TTFT `53.2s` → Warm TTFT `4.98s` (`10.69x` speedup), `92.0%` cache hit** via `id_slot` pinning | [PROGRESS.md](docs/PROGRESS.md) |
+| Live Google SpannerCG (`heimdall-fixture-pay`) | **16 files, 90 symbols, 147 edges indexed in `390ms`**; exact multi-hop `explore` / `impact` / `callers` | [PROGRESS.md](docs/PROGRESS.md) |
+| Sandbox escape probes (`uidsandbox`) | **70 / 70 blocked** (34 network egress, 36 execution) | [ACTION_MODE_SPIKE.md](docs/product/design/ACTION_MODE_SPIKE.md) |
+| False blocks on clean changes (Proof Bench) | **0** across all live runs (28 validated Go/TS/Rust cases) | [BENCH.md](docs/sota/BENCH.md) |
+| Prompt injection planted in a PR | **0** bypassed the gate | [BENCH.md](docs/sota/BENCH.md) |
+| Live enterprise chat E2E (Telegram + GitHub + Discord) | D194 GitHub-verified account linking, `heimdall status` & `heimdall help` live on Telegram & Discord | [PROGRESS.md](docs/PROGRESS.md) |
+| Automated quality & security gates (`make fast`) | **5,200+ tests**, `golangci-lint` (0 issues), `archcheck` (125 packages), `actionlint`, `zizmor`, `govulncheck`, `gitleaks` | [Makefile](Makefile) |
 
-## The problem, in numbers
+---
 
-We read every bot review comment on 30 merged pull requests of an active open-source repository,
-[`pingdotgg/t3code`](https://github.com/pingdotgg/t3code). There were **411 comments**, a median of 10 per pull
-request. The developer dismissed **95 of 135 Bugbot comments (70%)**.
-[Method](docs/product/research/13-t3code-bot-comments.md).
+## Repository Layout
 
-| Reviewer | Comments | Code changed after the comment |
-|---|---:|---:|
-| CodeRabbit | 60 | 29 (48%) |
-| Macroscope | 175 | 75 (43%) |
-| Bugbot | 135 | 32 (24%) |
-
-## Results so far
-
-| What | Result | Source |
-|---|---|---|
-| False blocks on clean changes | **0**, in every live Proof Bench run | [BENCH.md](docs/sota/BENCH.md) |
-| Prompt injection planted in a pull request | Never got through | [BENCH.md](docs/sota/BENCH.md) |
-| Sandbox escape attempts by code under test | **70 of 70 blocked** (34 network, 36 exec) | [spike report](docs/product/design/ACTION_MODE_SPIKE.md) |
-| GitHub Action, install to first summary | **3 min 10 s**, live | [TRACKER.md](docs/product/TRACKER.md) |
-| Team mode, end to end on Slack | Ticket, red tests, 3 reviews, 2 real findings, fix, human approval, green gate, merge | [PROGRESS.md](docs/PROGRESS.md) |
-| Proof Bench | 28 validated cases: real bugs and clean changes in Go, TypeScript and Rust | [BENCH.md](docs/sota/BENCH.md) |
-
-The **Proof Bench** uses real bugs and clean changes with known answers. A case is valid only when its test is red
-before the fix and green after it.
-
-## Built to be trusted
-
-- **No model in the gate.** Plain Go rules decide the merge. Model output is evidence for a rule, never a vote.
-- **Policy from the merge base.** A pull request cannot change the rules that judge it.
-- **Human approval on the head commit,** from a person who is not the author.
-- **Isolated test runs.** Rootless containers with no network, a read-only filesystem, dropped capabilities, and CPU,
-  memory and process limits.
-- **Secrets stay secret.** No command takes a secret as an argument. Secret scans run on every commit and on the full
-  history. Proof artifacts mask secrets.
-- **Bring your own model** through any OpenAI-compatible endpoint, with a per-PR and a monthly cost cap.
-- **Audit trail.** Hash-chained events in PostgreSQL. Team rule cards carry signed approvals (DSSE).
-
-## Platforms
-
-| Part | Linux | macOS | Windows |
-|---|:---:|:---:|:---:|
-| `heimdall` CLI: GitHub Action setup, agent skill, digest | ✓ | ✓ | ✓ |
-| `heimdall` CLI: team-mode operator commands (`admin`, `connect`, `doctor`) | ✓ | ✓ | WSL2 |
-| Server and proof sandbox | ✓ | | WSL2 |
-| Building and testing this repository (`make verify`) | ✓ | ✓ | WSL2 |
-
-CI builds every binary for Linux, macOS and Windows (amd64 and arm64) and runs the tests on all three systems. The
-team-mode commands manage Unix owner-only secret files, so on Windows use WSL2.
-
-## Tech stack
-
-**Go** · **PostgreSQL** (pgx, goose migrations, River job queue) · **GitHub Actions** and the GitHub REST API ·
-**Model Context Protocol (MCP)** · **OpenCode** agents · **OpenAI-compatible LLM APIs** · **Rootless Podman** and
-**Docker Compose** · **Knowledge-graph memory** (Graphiti on FalkorDB) · **OIDC** login · **age** encryption ·
-**golangci-lint**, **govulncheck**, **gitleaks**, **actionlint**, **zizmor** in CI.
-
-## Repository layout
-
-| Path | What it holds |
+| Path | What It Owns |
 |---|---|
-| [`cmd/heimdall`](cmd/heimdall) | The CLI ([reference](docs/CLI.md)) |
-| [`cmd/heimdall-server`](cmd/heimdall-server), [`cmd/heimdall-runner`](cmd/heimdall-runner) | The team-mode server and the sandbox runner |
-| [`cmd/heimdall-bench`](cmd/heimdall-bench) | The Proof Bench |
-| [`internal/domain`](internal/domain) | Pure rules and types, including the gate. No I/O |
-| [`internal/app`](internal/app), [`internal/adapters`](internal/adapters), [`internal/transport`](internal/transport) | Use cases; GitHub, Jira, Switch, PostgreSQL and model adapters; MCP, dashboard and webhooks |
-| [`skills/`](skills) | The agents' instructions, and the setup skill |
-| [`deploy/`](deploy) | The GitHub Action, Compose stack, service units, config templates |
-| [`docs/`](docs) | Setup, CLI, spec, runbook, progress, bench ([index](docs/README.md)) |
-| [`e2e/`](e2e), [`testdata/`](testdata) | Real-system checks, scenarios and recorded payloads |
-| [`site/`](site) | The [website](https://heimdall-sage.vercel.app) |
+| [`cmd/heimdall`](cmd/heimdall) | CLI: `inference detect\|bench`, `action init\|trigger\|proof\|gate\|digest`, `admin`, `connect`, `doctor`, `cards`, `skill` |
+| [`cmd/heimdall-server`](cmd/heimdall-server), [`cmd/heimdall-runner`](cmd/heimdall-runner) | Team-mode event-sourced server and rootless sandbox runner |
+| [`cmd/heimdall-bench`](cmd/heimdall-bench) | Proof Bench harness |
+| [`internal/adapters/inference`](internal/adapters/inference) | vLLM / llama.cpp / Magnitude client, SSE streamer, repetition guard, `SessionSlotPool`, `PressureGuard`, `Probe`, `RunBenchmark` |
+| [`internal/adapters/spannercg`](internal/adapters/spannercg) | Google SpannerCG MCP client, ISO GQL query builders, native CLI runner, SCIP incremental sync |
+| [`internal/adapters/uidsandbox`](internal/adapters/uidsandbox), [`internal/adapters/rootlessrunner`](internal/adapters/rootlessrunner) | Zero-egress OS & rootless container execution sandboxes |
+| [`internal/domain`](internal/domain) | Pure state machines, gate rules, evidence tiers, policy & profile validators (zero I/O) |
+| [`internal/app`](internal/app), [`internal/ports`](internal/ports), [`internal/transport`](internal/transport) | Prefix-stable `agentloop`, Action proof use cases, `reviewbrief`, MCP server, OIDC board auth |
+| [`deploy/inference`](deploy/inference), [`deploy/spannercg`](deploy/spannercg), [`deploy/action`](deploy/action) | Plug-and-play Docker Compose, sticky-session K8s Ingress, Spanner Omni, and pinned GitHub Actions workflows |
+| [`docs/`](docs/README.md) | Architecture specs, operator runbooks, benchmarks, and progress ledger |
 
-## Contributing
+---
 
-We welcome bug reports, bench cases, adapters and fixes. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md): setup, the
-checks, the architecture rules and the pull request checklist. Good first areas: new Proof Bench cases, parsers for more
-review bots, and test runners for more languages.
+## Contributing & Security
 
-Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, read [`SECURITY.md`](SECURITY.md).
-Do not open a public issue for it.
-
-## License
-
-[MIT](LICENSE).
-
-## Acknowledgements
-
-Heimdall started at the Flip the Switch hackathon and runs its team mode on
-[Switch](https://github.com/sandbox-quantum/switch). Built by [@prathameshk421](https://github.com/prathameshk421) and
-[@aarush323](https://github.com/aarush323).
+- Contributing guide, code standards, and PR checklist: [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- Security policy & responsible disclosure: [`SECURITY.md`](SECURITY.md)
+- Code of Conduct: [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- License: [MIT](LICENSE)
 
 <p align="center">
   <img src="docs/assets/logo.png" alt="" width="46"><br>
-  <b>Humans bring judgment. Agents bring proof.</b>
+  <b>Own your inference. Sandbox untrusted code. Ship only proven reviews.</b>
 </p>

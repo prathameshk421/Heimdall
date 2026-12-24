@@ -20,12 +20,15 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
-      # 4 parallel KV slots paired with Heimdall's SessionSlotPool id_slot pinning:
+      # 4 parallel KV slots paired with Heimdall's SessionSlotPool id_slot pinning
+      # + --kv-unified so parallel reviewer seats share the static PR prompt prefix across slots:
       - -np
       - "4"
       - -c
       - "65536"
+      - --kv-unified
       - -fa
+      - "on"
       - -ctk
       - q8_0
       - -ctv

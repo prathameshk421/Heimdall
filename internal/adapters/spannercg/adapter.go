@@ -21,6 +21,11 @@ type Config struct {
 	MCPEndpoint string
 	// GQLEndpoint is an optional direct ISO GQL HTTP endpoint for structured BlastRadius and AffectedTests queries.
 	GQLEndpoint string
+	// CLIBinary runs `@google-cloud/spannercg` directly (e.g. "spannercg") for local/Omni/Cloud explore, impact, and
+	// affected queries without requiring an HTTP MCP gateway.
+	CLIBinary string
+	// WorkDir is the repository checkout directory passed to CLIBinary (optional).
+	WorkDir string
 	// SyncBinary is the path to the `spannercg` CLI binary used for incremental post-merge syncing (e.g. "spannercg").
 	SyncBinary string
 	// SpannerInstance and SpannerDatabase identify the target Cloud Spanner / Spanner Omni instance for sync.
@@ -35,19 +40,27 @@ type Config struct {
 type Adapter struct {
 	mcp             *MCPClient
 	gql             *GQLClient
+	CLIBinary       string
+	WorkDir         string
 	SyncBinary      string
 	SpannerInstance string
 	SpannerDatabase string
 	SyncRunner      SyncRunner
 }
 
-// New creates a SpannerCG adapter. At least one of MCPEndpoint or GQLEndpoint must be set.
+// New creates a SpannerCG adapter. At least one of MCPEndpoint, GQLEndpoint, or CLIBinary must be set.
 func New(cfg Config) (*Adapter, error) {
-	if strings.TrimSpace(cfg.MCPEndpoint) == "" && strings.TrimSpace(cfg.GQLEndpoint) == "" {
-		return nil, errors.New("spannercg: at least one of mcp_endpoint or gql_endpoint is required")
+	if strings.TrimSpace(cfg.MCPEndpoint) == "" && strings.TrimSpace(cfg.GQLEndpoint) == "" && strings.TrimSpace(cfg.CLIBinary) == "" {
+		return nil, errors.New("spannercg: at least one of mcp_endpoint, gql_endpoint, or cli_binary is required")
+	}
+	syncBin := strings.TrimSpace(cfg.SyncBinary)
+	if syncBin == "" {
+		syncBin = strings.TrimSpace(cfg.CLIBinary)
 	}
 	a := &Adapter{
-		SyncBinary:      cfg.SyncBinary,
+		CLIBinary:       strings.TrimSpace(cfg.CLIBinary),
+		WorkDir:         strings.TrimSpace(cfg.WorkDir),
+		SyncBinary:      syncBin,
 		SpannerInstance: cfg.SpannerInstance,
 		SpannerDatabase: cfg.SpannerDatabase,
 		SyncRunner:      cfg.SyncRunner,
@@ -61,14 +74,18 @@ func New(cfg Config) (*Adapter, error) {
 	return a, nil
 }
 
-// Explore queries SpannerCG via `spannercg_explore` for symbols, call chains, blast radius, and code snippets.
+// Explore queries SpannerCG via `spannercg_explore` (MCP) or `spannercg explore` (native CLI) for symbols,
+// call chains, blast radius, and verbatim code snippets.
 func (a *Adapter) Explore(ctx context.Context, req ports.CodeGraphExploreRequest) (ports.CodeGraphExploreResult, error) {
-	if a.mcp == nil {
-		return ports.CodeGraphExploreResult{}, errors.New("spannercg: MCP endpoint is not configured")
-	}
 	query := strings.TrimSpace(req.Query)
 	if query == "" && len(req.Symbols) == 0 && len(req.Files) == 0 {
 		return ports.CodeGraphExploreResult{}, errors.New("spannercg explore: query, symbols, or files is required")
+	}
+	if a.mcp == nil {
+		if a.CLIBinary != "" {
+			return a.exploreCLI(ctx, req)
+		}
+		return ports.CodeGraphExploreResult{}, errors.New("spannercg: MCP endpoint or CLI binary is not configured")
 	}
 	args := map[string]any{}
 	if query != "" {
@@ -87,30 +104,20 @@ func (a *Adapter) Explore(ctx context.Context, req ports.CodeGraphExploreRequest
 	if err != nil {
 		return ports.CodeGraphExploreResult{}, err
 	}
-	limit := req.MaxBytes
-	if limit <= 0 {
-		limit = defaultExploreMaxBytes
-	}
-	truncated := false
-	if len(text) > limit {
-		text = text[:limit] + "\n...[truncated by Heimdall max_bytes]"
-		truncated = true
-	}
-	return ports.CodeGraphExploreResult{
-		Summary:   text,
-		Source:    "spannercg",
-		Truncated: truncated,
-	}, nil
+	return boundExploreResult(text, req.MaxBytes), nil
 }
 
 // BlastRadius returns compiler-verified multi-hop callers, cross-repo dependents, and affected tests.
-// Uses direct ISO GQL when configured, otherwise queries `spannercg_explore` and parses structured references.
+// Uses direct ISO GQL when configured, then native SpannerCG CLI (`impact` + `affected`), else `spannercg_explore`.
 func (a *Adapter) BlastRadius(ctx context.Context, req ports.CodeGraphBlastRequest) (ports.CodeGraphBlastResult, error) {
 	if a.gql != nil {
 		return a.gql.blastRadius(ctx, req)
 	}
+	if a.CLIBinary != "" && a.mcp == nil {
+		return a.blastRadiusCLI(ctx, req)
+	}
 	if a.mcp == nil {
-		return ports.CodeGraphBlastResult{}, errors.New("spannercg: neither gql_endpoint nor mcp_endpoint is configured")
+		return ports.CodeGraphBlastResult{}, errors.New("spannercg: no endpoint or CLI binary is configured")
 	}
 	prompt := fmt.Sprintf("List all upstream callers, cross-repo dependents, and affected test files for changes in %s",
 		strings.Join(req.ChangedFiles, ", "))
@@ -166,7 +173,7 @@ func (a *Adapter) ListRepos(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// Ping verifies SpannerCG connectivity via MCP initialize.
+// Ping verifies SpannerCG connectivity via MCP initialize, GQL probe, or `spannercg version`.
 func (a *Adapter) Ping(ctx context.Context) error {
 	if a.mcp != nil {
 		return a.mcp.Initialize(ctx)
@@ -175,5 +182,9 @@ func (a *Adapter) Ping(ctx context.Context) error {
 		var rows []gqlTestRow
 		return a.gql.queryRows(ctx, BuildAffectedTestsGQL("_ping", []string{"_ping"}, 1), &rows)
 	}
-	return errors.New("spannercg: no endpoint configured")
+	if a.CLIBinary != "" {
+		_, err := a.runCLI(ctx, []string{"version"})
+		return err
+	}
+	return errors.New("spannercg: no endpoint or CLI binary configured")
 }

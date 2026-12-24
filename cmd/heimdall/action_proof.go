@@ -290,11 +290,18 @@ func (s *proofStep) prove(ctx context.Context, deps actionDeps) ([]byte, error) 
 	return res.Artifact, nil
 }
 
+// Action mode SpannerCG wiring: supports either an HTTP MCP endpoint (HEIMDALL_SPANNERCG_ENDPOINT) or direct
+// `@google-cloud/spannercg` CLI execution inside the PR checkout (HEIMDALL_SPANNERCG_MCP_CMD, e.g. "spannercg").
 func (s *proofStep) codeGraph(deps actionDeps) ports.CodeGraph {
-	if s.env.SpannerCGEndpoint == "" {
+	if s.env.SpannerCGEndpoint == "" && s.env.SpannerCGMCPCmd == "" {
 		return nil
 	}
-	ad, err := spannercg.New(spannercg.Config{MCPEndpoint: s.env.SpannerCGEndpoint, HTTP: deps.http})
+	ad, err := spannercg.New(spannercg.Config{
+		MCPEndpoint: s.env.SpannerCGEndpoint,
+		CLIBinary:   s.env.SpannerCGMCPCmd,
+		WorkDir:     s.env.Workspace,
+		HTTP:        deps.http,
+	})
 	if err != nil {
 		writeDiagnostic(s.stderr, fmt.Sprintf("heimdall action proof: spannercg disabled: %v\n", err))
 		return nil

@@ -167,3 +167,37 @@ base_branch = "heimdall-demo"
 # deploy/heimdall-usage.timer, writes the count. Nov 21, 2026 used about 1.1M tokens.
 [usage]
 daily_token_cap = 4000000
+
+# Optional: self-hosted local or cluster inference engines (vLLM, llama.cpp, Magnitude).
+# See deploy/inference/README.md and run `heimdall inference detect` to generate this block automatically.
+#
+# [[model_providers]]
+# name = "vllm"
+# base_url = "https://vllm.heimdall.internal/v1"
+# backend = "vllm"             # auto | vllm | llamacpp | magnitude | openai
+# max_concurrent = 8           # concurrency semaphore paired with adaptive KV-cache pressure shedding
+#
+# [[model_providers]]
+# name = "llamacpp"
+# base_url = "http://127.0.0.1:8080/v1"
+# backend = "llamacpp"
+# slots = 4                    # pins each SessionID to a dedicated llama-server KV slot (id_slot)
+# max_concurrent = 4
+# allow_private_http = true
+#
+# [[model_providers]]
+# name = "magnitude"
+# base_url = "http://127.0.0.1:10100/inference/v1"
+# backend = "magnitude"
+# max_concurrent = 2
+
+# Optional: Google Cloud SpannerCG semantic code graph (local Spanner Omni or Cloud Spanner Enterprise).
+# See deploy/spannercg/README.md. Falls back gracefully to the built-in local code graph if unreachable.
+#
+# [code_graph]
+# provider = "spannercg"       # local (default) | spannercg
+# mcp_endpoint = "http://127.0.0.1:8090/mcp"
+# sync_binary = "spannercg"
+# spanner_instance = "heimdall-graph"
+# spanner_database = "codegraph"
+# allow_private_http = true

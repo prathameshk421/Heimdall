@@ -1,26 +1,30 @@
 # Google SpannerCG Integration for Heimdall
 
-Heimdall integrates [Google Cloud SpannerCG](https://github.com/cloudspannerecosystem/spannercg) to upgrade its code graph from single-repo name-matching heuristics to a **compiler-verified, multi-language, multi-repository code graph** backed by **Cloud Spanner Graph (ISO GQL)**.
+Heimdall integrates [Google Cloud SpannerCG](https://github.com/cloudspannerecosystem/spannercg) (`@google-cloud/spannercg`) to upgrade its code graph from single-repo heuristics to a **compiler-verified, multi-language, multi-repository code graph** backed by **Cloud Spanner Graph (ISO GQL)** or local **Spanner Omni**.
 
-## Why SpannerCG + Heimdall?
-- **Review Briefs & Cross-Repo Blast Radius**: Compiler-verified callers, callees, and downstream repo dependents injected directly into the static prompt prefix (cached across all reviewer seats by vLLM/llama.cpp).
-- **Agentic Exploration (`explore_code_graph`)**: Both Action-mode proof reviewers and Server-mode MCP reviewers can query `spannercg_explore` in a single tool call instead of burning 10–15 turns grepping files (up to ~50% fewer tokens and ~65% fewer tool calls).
-- **Polyglot Affected Test Selection**: Reverse `CALLS`/`REFERENCES`/`IMPORTS` traversal in ISO GQL across Go, TypeScript, Python, Java, and Rust.
-- **Hybrid Safety Net**: Heimdall still merges its deterministic `RemovedStrings` contract detector (env vars, CLI flags, routes, JSON keys) on top of SpannerCG, and falls back gracefully to the in-memory graph if SpannerCG is unreachable.
+## Capabilities Wired into Heimdall
+- **Three Native Transports (`internal/adapters/spannercg/`)**:
+  1. **Native CLI Mode** (`cli_binary = "spannercg"` / `HEIMDALL_SPANNERCG_MCP_CMD=spannercg`): Runs `spannercg explore`, `spannercg impact`, `spannercg affected`, and `spannercg sync --scip` directly inside the repo checkout with zero HTTP gateway required.
+  2. **JSON-RPC 2.0 MCP Mode** (`mcp_endpoint`): Calls `spannercg_explore` and `spannercg_list_repos`.
+  3. **Direct ISO GQL Mode** (`gql_endpoint`): Executes parameterized `GRAPH CodeGraph MATCH ...` queries for multi-hop callers, cross-repo dependents, and polyglot affected tests (`Go`, `TS/JS`, `Python`, `Java`, `Rust`).
+- **Static-Prefix Blast Radius + `explore_code_graph` Tool**: Injected into the immutable initial prompt prefix (cached across all reviewer seats by vLLM/llama.cpp) and exposed as a 1-call tool to Action-mode proof reviewers.
+- **Hybrid Safety Net**: Runs in parallel with Heimdall's deterministic `RemovedStrings` contract detector (env vars, flags, routes, JSON keys) and degrades gracefully to the built-in local graph if unreachable (probed at boot on `/healthz`).
 
-## Option A: 100% Local / Cluster Mode (Spanner Omni Developer Edition — No GCP Needed)
+## Option A: Local / Cluster Mode (Spanner Omni Developer Edition — Zero GCP Project)
 ```bash
+# Official Spanner Omni single-server image (listens on gRPC localhost:15000):
 docker compose -f deploy/spannercg/docker-compose.yaml up -d
-# Index your repository once (add --scip index.scip for compiler-verified edges):
-npx -y @google-cloud/spannercg index --repo owner/repo --path .
+
+# Connect and index your repo (add --scip index.scip for compiler-verified edges):
+npx -y @google-cloud/spannercg setup --backend omni --endpoint localhost:15000
+npx -y @google-cloud/spannercg index --store-source .
 ```
 
-## Option B: Production Enterprise Mode (Google Cloud Spanner)
+## Option B: Enterprise Org Mode (Google Cloud Spanner)
 ```bash
 npm install -g @google-cloud/spannercg
-spannercg setup --project YOUR_GCP_PROJECT --instance heimdall-graph --database codegraph
-spannercg index --repo owner/repo --scip index.scip
-spannercg serve --mcp --port 8090
+spannercg setup --backend cloud --project YOUR_GCP_PROJECT --instance heimdall-graph --provision
+spannercg index --store-source --scip index.scip .
 ```
 
 ## Wire into Heimdall
@@ -33,9 +37,13 @@ mcp_endpoint = "http://127.0.0.1:8090/mcp"
 sync_binary = "spannercg"
 spanner_instance = "heimdall-graph"
 spanner_database = "codegraph"
+allow_private_http = true
 ```
 
 **Action mode (GitHub Actions / self-hosted runner env)**:
 ```bash
+# Either point at a running MCP endpoint:
 export HEIMDALL_SPANNERCG_ENDPOINT=http://127.0.0.1:8090/mcp
+# Or run @google-cloud/spannercg CLI directly against the checkout:
+export HEIMDALL_SPANNERCG_MCP_CMD=spannercg
 ```
