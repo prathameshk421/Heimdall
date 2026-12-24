@@ -69,3 +69,29 @@ func TestACheckQuestionLeadsWithTheCheckStatus(t *testing.T) {
 	require.True(t, strings.HasPrefix(lines[1], "Checks on abcdef1:"), "the check status comes second, right after the headline")
 	require.Contains(t, lines[1], "heimdall/acceptance: failed")
 }
+
+// Regression for live Telegram test (Dec 24): gate reasons carrying raw finding ULIDs must render short refs (F1),
+// and live tasks with an empty Kind must not render a blank prefix before "(agent)".
+func TestFormatQuestionAnswerHidesFindingULIDsAndEmptyTaskKinds(t *testing.T) {
+	fndID := id.FindingID("fnd_01M6WVT864WVA736KTQZ075W09")
+	view := change.View{
+		PR: &change.PRInfo{
+			Number:  18,
+			HeadSHA: id.SHA("abcdef1234567890"),
+			Gate: &change.GateInfo{SHA: id.SHA("abcdef1234567890"), OK: false, Reasons: []string{
+				"blocking: 1 blocking finding(s) are open: " + string(fndID),
+			}},
+		},
+		Findings: map[string]change.FindingInfo{
+			"F1": {ID: fndID, State: finding.StateOpen},
+		},
+		Tasks: map[id.TaskID]change.TaskInfo{
+			"tsk_1": {Agent: "reviewer-1", Status: "assigned"},
+		},
+	}
+	got := formatQuestionAnswer(id.ChangeID("KAN-23"), view, "heimdall status KAN-23")
+	require.NotContains(t, got, "fnd_")
+	require.Contains(t, got, "Gate blocked: 1 blocking finding(s) are open: F1")
+	require.Contains(t, got, "Active tasks: reviewer-1.")
+	require.NotContains(t, got, "Active tasks:  (")
+}

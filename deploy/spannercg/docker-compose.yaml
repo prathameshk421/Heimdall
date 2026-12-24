@@ -1,32 +1,35 @@
 services:
-  # Spanner Omni Developer Edition: runs Cloud Spanner Graph locally in Docker with zero GCP project required.
+  # Google Spanner Omni Developer Edition: runs Cloud Spanner Graph locally in Docker with zero GCP project required.
+  # Verified against @google-cloud/spannercg (`spannercg setup --backend omni --endpoint localhost:15000`).
   spanner-omni:
-    image: gcr.io/cloud-spanner-emulator/emulator:latest
+    image: us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r4-lts.1
     restart: unless-stopped
+    command: ["start-single-server"]
     ports:
-      - "127.0.0.1:9010:9010" # gRPC
-      - "127.0.0.1:9020:9020" # REST
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9020/v1/projects"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      - "127.0.0.1:15000:15000" # Spanner Omni gRPC (with grpc.health.v1.Health/Check)
+    volumes:
+      - spannercg_omni:/spanner
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
 
   # Google SpannerCG MCP server sidecar connecting Heimdall to Spanner Omni (or Cloud Spanner Enterprise).
   spannercg-mcp:
     image: node:22-slim
     restart: unless-stopped
     depends_on:
-      spanner-omni:
-        condition: service_healthy
+      - spanner-omni
     ports:
       - "127.0.0.1:8090:8090"
     environment:
-      - SPANNER_EMULATOR_HOST=spanner-omni:9010
-      - SPANNERCG_PROJECT=${SPANNERCG_PROJECT:-heimdall-local}
-      - SPANNERCG_INSTANCE=${SPANNERCG_INSTANCE:-heimdall-graph}
-      - SPANNERCG_DATABASE=${SPANNERCG_DATABASE:-codegraph}
+      - SPANNERCG_BACKEND=omni
+      - SPANNERCG_ENDPOINT=spanner-omni:15000
+      - SPANNERCG_REGISTRY_DB=${SPANNERCG_REGISTRY_DB:-codegraph-registry}
     command:
       - sh
       - -c
-      - npx -y @google-cloud/spannercg serve --mcp --host 0.0.0.0 --port 8090
+      - npx -y @google-cloud/spannercg setup --backend omni --endpoint spanner-omni:15000 --registry-db "$SPANNERCG_REGISTRY_DB" && tail -f /dev/null
+
+volumes:
+  spannercg_omni:

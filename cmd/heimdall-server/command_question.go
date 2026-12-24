@@ -143,11 +143,26 @@ func gateProblems(view change.View) []string {
 		if detail == "" {
 			detail = reason
 		}
+		detail = replaceFindingIDsWithRefs(detail, view)
 		if len(out) == 0 || !slices.Contains(out, detail) {
 			out = append(out, detail)
 		}
 	}
 	return out
+}
+
+// replaceFindingIDsWithRefs rewrites any raw finding ULID (fnd_...) into its short chat ref (F1, F2, ...) so people
+// never see a ULID in chat.
+func replaceFindingIDsWithRefs(text string, view change.View) string {
+	if !strings.Contains(text, "fnd_") {
+		return text
+	}
+	for ref, f := range view.Findings {
+		if f.ID != "" {
+			text = strings.ReplaceAll(text, string(f.ID), ref)
+		}
+	}
+	return text
 }
 
 // gateWaiting names the normal steps the merge is still waiting for, in plain words.
@@ -229,7 +244,11 @@ func activeTaskSummary(view change.View) []string {
 	var items []string
 	for _, t := range view.Tasks {
 		if t.Live() {
-			items = append(items, fmt.Sprintf("%s (%s)", t.Kind, t.Agent))
+			if t.Kind != "" {
+				items = append(items, fmt.Sprintf("%s (%s)", t.Kind, t.Agent))
+			} else {
+				items = append(items, string(t.Agent))
+			}
 		}
 	}
 	slices.Sort(items)

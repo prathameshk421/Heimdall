@@ -16,12 +16,19 @@ Upgraded Heimdall with two major capabilities across both Action mode and Server
 
 **Evidence:**
 - Local verification: `make fast` exit 0 (`fmt-check`, `vet`, `archcheck` 125 packages, `golangci-lint` 0 issues, `actionlint` + `zizmor` 0 findings, 5,193+ unit tests); `go test -race` passed on all inference, spannercg, agentloop, action, config, and CLI packages.
-- **Live VM verification (`heimdall-vm`, `r6a.large` 16 GiB RAM, CPU-only):**
-  - `llama.cpp` (`ghcr.io/ggml-org/llama.cpp:server`, `Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M`, `-c 16384 -np 2 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics`):
+- **Live VM & Chat Peak E2E Verification (`heimdall-vm`, `r6a.large` 16 GiB RAM, Dec 24, 2026):**
+  - **`llama.cpp` (`ghcr.io/ggml-org/llama.cpp:server`, `Qwen/Qwen2.5-Coder-3B-Instruct-GGUF:Q4_K_M`, `-c 16384 -np 2 -fa on -ctk q8_0 -ctv q8_0 --jinja --metrics`, zero Ollama):**
     - `heimdall inference detect -url http://127.0.0.1:8081/v1` → detected `Backend: llamacpp`, `Context Window: 8192 tokens`, `KV Slots: 2 free / 2 total`.
     - `heimdall inference bench` → **Cold TTFT `53.209s` → Warm TTFT `4.977s` (`10.69x` speedup), Warm Cache Hit `92.0%`, Decode Speed `6.1 tok/s`** (`Tool Call Valid: false` on 3B Q4_K_M; larger 7B/32B model recommended for reliable tool schemas).
-  - Spanner Omni (`gcr.io/cloud-spanner-emulator/emulator:latest` on `:9010/:9020`) + `@google-cloud/spannercg` CLI verified running on `heimdall-vm`.
-- **Not verified live:** GPU vLLM cluster, `magnitude serve`, full `spannercg index` + `spannercg_explore` query round-trip on a live repo.
+  - **Google SpannerCG (`@google-cloud/spannercg`) live on `heimdall-fixture-pay`:**
+    - Indexed 16 files, 90 symbols, 147 relationships in `390ms`.
+    - `spannercg explore` returned exact blast radius + verbatim source across 4 files; `spannercg impact Create` & `spannercg callers Create` resolved exact call chains (`Create` → `createPayment` → `Routes` + both unit tests).
+    - **Real finding fixed in `deploy/spannercg/docker-compose.yaml`:** `spannercg setup --backend omni` requires official Spanner Omni image `us-docker.pkg.dev/spanner-omni/images/spanner-omni:2026.r4-lts.1 start-single-server` on gRPC port `15000` (with `grpc.health.v1.Health/Check`), not the Cloud Spanner emulator on `:9010`.
+  - **Live Telegram + GitHub D194 Self-Linking & Chat E2E (`Banking Application Engineers` + `aarush323/heimdall-fixture-pay#18`):**
+    - Verified full D194 round-trip live for the first time: `heimdall status` on Telegram → `HeimdallBot` issued code `C4ADQW` → commented `/heimdall link C4ADQW` on PR #18 as `@prathameshk421` → bot confirmed on GitHub (`Linked. That chat account now speaks for ana (@prathameshk421)`) AND confirmed on Telegram → `heimdall status` listed open changes cleanly (`KAN-23`, `aarush323/heimdall-fixture-pay #15/#18/#20`) → `heimdall status KAN-23` returned live status.
+    - **Two real bugs caught live on Telegram and fixed (`cmd/heimdall-server/command_question.go`, regression test `TestFormatQuestionAnswerHidesFindingULIDsAndEmptyTaskKinds`):** (1) `Gate blocked` leaked raw finding ULID `fnd_01M6WVT864WVA736KTQZ075W09` into chat instead of `F1`; (2) `Active tasks` printed blank kind before `(reviewer-1)` when `TaskInfo.Kind` was empty.
+  - **Live Discord (`Switchathon (LGTM)` `#heimdall-reviews`):** Confirmed historical `Heimdall Coordinator` review/gate posts rendered cleanly; posted `heimdall status KAN-23` at 11:06 PM, no reply observed before SSH to `heimdall-vm` timed out (likely `#heimdall-reviews` is feed-only or VM went unreachable — **not verified:** interactive Discord command reply & Mattermost UI login, though Mattermost `/api/v4/system/ping` returned `status: OK` on the VM).
+- **Not verified live:** GPU vLLM cluster, `magnitude serve`, full Spanner Omni (`2026.r4-lts.1`) remote sync, live redeploy of the `command_question.go` ULID fix to `heimdall-vm`.
 
 ## Website v10 "Temple" (Nov 27, 2026, branch `heimdall-build`)
 
