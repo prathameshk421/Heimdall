@@ -1,11 +1,13 @@
 package agentloop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -65,6 +67,12 @@ type Config struct {
 	StallGrace    int
 	StallNudge    string
 	ProgressTools []string
+	// SessionID and CachePrefixKey are KV-cache affinity hints forwarded on every ModelRequest.
+	SessionID      string
+	CachePrefixKey string
+	// PrefixStable enables epoch-based compaction down to a 60% low-water mark so turns between compactions keep a
+	// byte-identical prompt prefix for vLLM/llama.cpp/Magnitude KV prefix caching.
+	PrefixStable bool
 }
 
 // check refuses a config that would let a run go on without an end.
@@ -124,6 +132,9 @@ func New(model ports.ModelChat, clock ports.Clock, cfg Config, tools []Tool, sub
 		}
 		l.finals = append(l.finals, s.Spec().Name)
 	}
+	// Deterministic tool ordering guarantees byte-identical tool schemas across turns and parallel seats, maximizing
+	// Automatic Prefix Caching (APC) hit rates on local and cluster inference engines.
+	slices.SortFunc(l.specs, func(a, b ports.ModelTool) int { return cmp.Compare(a.Name, b.Name) })
 	return l, nil
 }
 
@@ -215,7 +226,14 @@ func (r *run) loop() error {
 
 // request is the next model call. The same value sizes the call before it starts and is sent after.
 func (r *run) request() ports.ModelRequest {
-	req := ports.ModelRequest{Model: r.l.cfg.Model, Messages: r.messages, Tools: r.l.specs, MaxOutputTokens: r.l.cfg.MaxOutputTokens}
+	req := ports.ModelRequest{
+		Model:           r.l.cfg.Model,
+		Messages:        r.messages,
+		Tools:           r.l.specs,
+		MaxOutputTokens: r.l.cfg.MaxOutputTokens,
+		SessionID:       r.l.cfg.SessionID,
+		CachePrefixKey:  r.l.cfg.CachePrefixKey,
+	}
 	switch {
 	case r.l.cfg.RequireToolCall && r.autoOnly:
 		req.ToolChoice = ports.ModelToolChoiceAuto
@@ -410,7 +428,8 @@ func (r *run) record(resp ports.ModelResponse, calls []ports.ModelToolCall, from
 		ToolCalls: len(calls), Text: clipText(resp.Content, turnTextBytes), Calls: briefs(calls), Finish: resp.Finish,
 		TextCalls: fromText, ToolChoice: resp.ToolChoice, Fallback: clipText(resp.Fallback, turnTextBytes),
 		Attempts: len(r.failed) + 1, Failed: r.failed, Reasoning: clipText(resp.Reasoning.Text, turnTextBytes),
-		ReasoningBytes: len(resp.Reasoning.Text), RequestBytes: r.ctxw.sentBytes, TrimmedResults: len(r.ctxw.trimmed)})
+		ReasoningBytes: len(resp.Reasoning.Text), RequestBytes: r.ctxw.sentBytes, TrimmedResults: len(r.ctxw.trimmed),
+		Metrics: resp.Metrics})
 	if resp.Fallback != "" {
 		r.autoOnly = true
 	}

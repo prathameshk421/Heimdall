@@ -88,6 +88,9 @@ type ProofConfig struct {
 	Clock ports.Clock
 	// ModelName is the model id the run sends to the loop and records.
 	ModelName string
+	// CodeGraph is an optional Google SpannerCG (or compatible) semantic code graph. When set, the proof reviewer
+	// gets a compiler-verified blast radius in its static prompt prefix and the explore_code_graph tool.
+	CodeGraph ports.CodeGraph
 }
 
 // Claim is one third-party comment the ingest step turned into a candidate (ACTION_MODE 6). The proof run gives it to

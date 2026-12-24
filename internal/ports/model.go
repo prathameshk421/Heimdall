@@ -98,14 +98,39 @@ const (
 	ModelToolChoiceRequired ModelToolChoice = "required"
 )
 
+// ModelMetrics holds inference-level telemetry for one completion call, populated by local and cluster inference
+// adapters (vLLM, llama.cpp, Magnitude) as well as cloud endpoints when available.
+type ModelMetrics struct {
+	// TTFT is the time from request dispatch to the first content, reasoning, or tool-call token. Zero for
+	// non-streaming calls.
+	TTFT time.Duration
+	// TotalDuration is the full request wall duration measured via the injected Clock.
+	TotalDuration time.Duration
+	// DecodeTokensPerSec is OutputTokens divided by the decode phase duration (TotalDuration - TTFT), or the engine's
+	// reported decode speed when available.
+	DecodeTokensPerSec float64
+	// PromptCacheHitRate is CachedInputTokens / InputTokens in [0, 1] when InputTokens > 0.
+	PromptCacheHitRate float64
+	// Backend names the inference engine that served the request (e.g. "vllm", "llamacpp", "magnitude", "openai").
+	Backend string
+	// SlotID is the pinned KV-cache slot index when served by llama.cpp (-1 when unset).
+	SlotID int
+}
+
 // ModelRequest is one chat-completion call. MaxOutputTokens caps the answer and is zero for no explicit cap.
-// ToolChoice is empty for the provider's default. Consumer: the Action-mode agent loop (internal/app/agentloop).
+// ToolChoice is empty for the provider's default. SessionID and CachePrefixKey are optional hints for KV-cache
+// affinity routing (vLLM sticky sessions / prompt_cache_key) and slot pinning (llama.cpp id_slot). ResponseSchema is
+// an optional JSON Schema for guided/grammar-constrained decoding when the backend supports it.
+// Consumer: the Action-mode agent loop (internal/app/agentloop).
 type ModelRequest struct {
 	Model           string
 	Messages        []ModelMessage
 	Tools           []ModelTool
 	MaxOutputTokens int
 	ToolChoice      ModelToolChoice
+	SessionID       string          `json:",omitempty"`
+	CachePrefixKey  string          `json:",omitempty"`
+	ResponseSchema  json.RawMessage `json:",omitempty"`
 }
 
 // ModelResponse is the model's answer: text, or the tool calls it wants run, or both. CostUSD is computed from
@@ -123,6 +148,7 @@ type ModelResponse struct {
 	CostUSD    float64
 	ToolChoice ModelToolChoice
 	Fallback   string
+	Metrics    ModelMetrics `json:",omitzero"`
 }
 
 // ModelChat is one chat-completion endpoint with tool calling. Consumer: the Action-mode agent loop. Adapter:

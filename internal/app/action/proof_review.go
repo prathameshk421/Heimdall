@@ -76,15 +76,28 @@ type reviewer struct {
 // the caller records as unknown: it is never silently a clean run.
 func (r *proofRun) review(ctx context.Context) error {
 	rv := &reviewer{run: r, checkout: r.in.Checkout, claimed: map[int64]bool{}}
-	table := newToolTable(append(rv.tools(), proposeFinding{rv: rv}, finishReview{}))
+	tools := append(rv.tools(), proposeFinding{rv: rv}, finishReview{})
+	if r.p.cfg.CodeGraph != nil {
+		tools = append(tools, exploreCodeGraphTool{
+			cg:   r.p.cfg.CodeGraph,
+			repo: ports.CodeGraphExploreRequest{Repo: r.in.Repo},
+		})
+	}
+	table := newToolTable(tools)
 	system, user := reviewerMessages(r.in)
+	if blast := formatBlastRadius(ctx, r.p.cfg.CodeGraph, r.in); blast != "" {
+		user += blast
+	}
 	res, runErr := r.p.cfg.Loop.Run(ctx, ports.AgentRun{Model: r.p.cfg.ModelName, System: system, User: user,
 		Tools: table.specs(), FinalTools: []string{finishReviewName}, Dispatcher: table,
 		Budget: ports.AgentBudget{USD: r.act.Budget.PerPRUSD, InputTokens: int64(r.act.Budget.PerPRTokens.Input),
 			OutputTokens: int64(r.act.Budget.PerPRTokens.Output)},
 		MaxOutputTokens: r.act.Budget.CallOutputTokens, MaxTurns: maxProofTurns,
 		Deadline: r.p.cfg.Clock.Now().Add(proofTimeout), RequireToolCall: true, Nudge: reviewerNudge,
-		ContextBytes: proofContextBytes, KeepResults: proofKeptResults, Stall: reviewerStall()})
+		ContextBytes: proofContextBytes, KeepResults: proofKeptResults, Stall: reviewerStall(),
+		SessionID:      string(r.in.ChangeID),
+		CachePrefixKey: r.in.Repo.String() + "@" + string(r.in.Head),
+		PrefixStable:   true})
 	if res.Stop == "" {
 		// The loop refused the request before it ran: a wiring fault, not an outcome of the run.
 		return fmt.Errorf("action proof on %s: agent loop: %w", r.in.ChangeID, runErr)

@@ -83,6 +83,8 @@ type Config struct {
 	// ModelProviders are the configured [[model_providers]]. Use ModelProvider to resolve a name: it also knows
 	// the two shipped defaults.
 	ModelProviders []ModelProvider
+	// CodeGraph is [code_graph]. When Provider is "spannercg", Heimdall enriches reviews with Google SpannerCG.
+	CodeGraph CodeGraphConfig
 	// BoardAuth is [board_auth]. A zero Mode means the section is absent and the web board is not served.
 	BoardAuth  BoardAuth
 	byTracker  map[string]Project
@@ -170,6 +172,7 @@ type fileConfig struct {
 	AgentRuntime   *fileAgentRuntime           `toml:"agent_runtime"`
 	Memory         *fileProvider               `toml:"memory"`
 	ModelProviders []fileModelProvider         `toml:"model_providers"`
+	CodeGraph      *fileCodeGraph              `toml:"code_graph"`
 	BoardAuth      *fileBoardAuth              `toml:"board_auth"`
 	Usage          *fileUsage                  `toml:"usage"`
 }
@@ -318,6 +321,7 @@ func build(raw fileConfig) (Config, error) {
 	errs = append(errs, addKnowledgeSecrets(&cfg, raw)...)
 	errs = append(errs, addPaths(&cfg, raw)...)
 	errs = append(errs, addModelProviders(&cfg, raw.ModelProviders)...)
+	errs = append(errs, addCodeGraph(&cfg, raw.CodeGraph)...)
 	// After addPaths: dev mode of the board depends on the final listen address.
 	errs = append(errs, addBoardAuth(&cfg, raw.BoardAuth)...)
 	firstIndex := map[string]int{}

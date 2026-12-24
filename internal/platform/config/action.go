@@ -70,11 +70,17 @@ type ActionEnv struct {
 	CommentAuthor string
 	// LogKey is HEIMDALL_LOG_KEY decoded from hex, the gate only.
 	LogKey []byte
-	// ModelKey, ModelBaseURL, Model and Price are the proof step's model endpoint (any OpenAI-compatible URL).
-	ModelKey     string
-	ModelBaseURL string
-	Model        string
-	Price        ActionPrice
+	// ModelKey, ModelBaseURL, Model, ModelBackend, ModelLocalFree and Price are the proof step's model endpoint
+	// (any OpenAI-compatible URL, or local/cluster vLLM/llama.cpp/Magnitude).
+	ModelKey       string
+	ModelBaseURL   string
+	Model          string
+	ModelBackend   string
+	ModelLocalFree bool
+	Price          ActionPrice
+	// SpannerCG holds optional Google SpannerCG connection settings for Action mode.
+	SpannerCGEndpoint string
+	SpannerCGMCPCmd   string
 	// SandboxPath is the PATH inside a sandbox job, HEIMDALL_SANDBOX_PATH, /usr/bin:/bin by default. The workflow puts
 	// the toolchain's bin directory first. Every element is an absolute directory.
 	SandboxPath string
@@ -82,8 +88,9 @@ type ActionEnv struct {
 	StepSummary string
 }
 
-// HasModelKey reports whether the step got a model key. A fork PR gets none by GitHub's rule.
-func (e ActionEnv) HasModelKey() bool { return e.ModelKey != "" }
+// HasModelKey reports whether the step can call a model: either a key was provided or ModelLocalFree is enabled for
+// a self-hosted local/cluster inference endpoint.
+func (e ActionEnv) HasModelKey() bool { return e.ModelKey != "" || e.ModelLocalFree }
 
 // String hides the secret values from %v and %s.
 func (e ActionEnv) String() string {
@@ -262,25 +269,43 @@ func (r *actionReader) logKey(name string) []byte {
 	return key
 }
 
-// model reads the model endpoint. Without a key nothing else is required: the proof run then reports that it had no
-// key, and makes no model call.
+// model reads the model endpoint. Without a key (and without HEIMDALL_MODEL_LOCAL_FREE=true) nothing else is
+// required: the proof run then reports that it had no key, and makes no model call.
 func (r *actionReader) model(e *ActionEnv) {
+	e.SpannerCGEndpoint = strings.TrimSpace(r.getenv("HEIMDALL_SPANNERCG_ENDPOINT"))
+	e.SpannerCGMCPCmd = strings.TrimSpace(r.getenv("HEIMDALL_SPANNERCG_MCP_CMD"))
+	localFree := strings.EqualFold(strings.TrimSpace(r.getenv("HEIMDALL_MODEL_LOCAL_FREE")), "true")
 	key := r.getenv("HEIMDALL_MODEL_KEY")
-	if key == "" {
+	if key == "" && !localFree {
 		return
 	}
-	if strings.IndexFunc(key, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 {
+	if key != "" && strings.IndexFunc(key, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 {
 		r.fail("HEIMDALL_MODEL_KEY", "has a space or control character")
 		return
 	}
 	e.ModelKey = key
-	e.ModelBaseURL = r.url("HEIMDALL_MODEL_BASE_URL", defaultModelBaseURL)
+	e.ModelLocalFree = localFree
+	e.ModelBackend = strings.ToLower(strings.TrimSpace(r.getenv("HEIMDALL_MODEL_BACKEND")))
+	allowPrivate := strings.EqualFold(strings.TrimSpace(r.getenv("HEIMDALL_MODEL_ALLOW_PRIVATE_HTTP")), "true")
+	e.ModelBaseURL = r.modelURL("HEIMDALL_MODEL_BASE_URL", defaultModelBaseURL, allowPrivate)
 	e.Model = r.required("HEIMDALL_MODEL")
 	e.Price = ActionPrice{
-		InputPerM:       r.price("HEIMDALL_MODEL_PRICE_INPUT", true),
+		InputPerM:       r.price("HEIMDALL_MODEL_PRICE_INPUT", !localFree),
 		CachedInputPerM: r.price("HEIMDALL_MODEL_PRICE_CACHED_INPUT", false),
-		OutputPerM:      r.price("HEIMDALL_MODEL_PRICE_OUTPUT", true),
+		OutputPerM:      r.price("HEIMDALL_MODEL_PRICE_OUTPUT", !localFree),
 	}
+}
+
+func (r *actionReader) modelURL(name, def string, allowPrivate bool) string {
+	v := r.getenv(name)
+	if v == "" {
+		v = def
+	}
+	if err := checkModelProviderURL(name, &v, allowPrivate); err != nil {
+		r.fail(name, err.Error())
+		return ""
+	}
+	return strings.TrimRight(v, "/")
 }
 
 // price reads a price in USD per million tokens. A required price must be positive: a zero price would make every

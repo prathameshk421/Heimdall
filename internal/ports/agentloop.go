@@ -21,20 +21,27 @@ type AgentLoop interface {
 }
 
 // ModelPrice is a model's price in USD per million tokens. The loop sizes each call with CallBound before it starts,
-// so a call that could pass a cap is never made. A price of zero would make every call look free, so Valid refuses it.
+// so a call that could pass a cap is never made. A price of zero would make every call look free, so Valid refuses it
+// unless LocalFree is explicitly set for a self-hosted local/cluster inference endpoint (where token caps still bound
+// every run).
 type ModelPrice struct {
 	InputPerM       float64
 	CachedInputPerM float64
 	OutputPerM      float64
+	LocalFree       bool
 }
 
 // Valid reports whether the price can bound a call: positive finite input and output prices, and a cache-read price
-// that is not negative.
+// that is not negative; or LocalFree with non-negative finite prices for self-hosted inference.
 func (p ModelPrice) Valid() bool {
-	return finitePositive(p.InputPerM) && finitePositive(p.OutputPerM) && p.CachedInputPerM >= 0 && !math.IsInf(p.CachedInputPerM, 0)
+	if p.LocalFree {
+		return finiteNonNegative(p.InputPerM) && finiteNonNegative(p.OutputPerM) && finiteNonNegative(p.CachedInputPerM)
+	}
+	return finitePositive(p.InputPerM) && finitePositive(p.OutputPerM) && finiteNonNegative(p.CachedInputPerM)
 }
 
-func finitePositive(v float64) bool { return v > 0 && !math.IsInf(v, 0) }
+func finitePositive(v float64) bool    { return v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
+func finiteNonNegative(v float64) bool { return v >= 0 && !math.IsInf(v, 0) && !math.IsNaN(v) }
 
 // AgentFramingTokens is an allowance for the tokens a provider adds around the messages and the tool schemas.
 const AgentFramingTokens = 1000
@@ -90,6 +97,15 @@ type AgentRun struct {
 	KeepResults  int
 	// Stall ends a run that reads for many turns and never calls a progress tool. Its zero value is off.
 	Stall AgentStall
+	// SessionID is an optional KV-cache affinity key passed to local/cluster inference engines (vLLM sticky routing,
+	// llama.cpp slot pinning).
+	SessionID string
+	// CachePrefixKey is an optional shared prefix identifier (e.g. repo+headSHA) across parallel reviewer seats so
+	// cluster routers co-locate runs sharing the same static prefix on one vLLM replica.
+	CachePrefixKey string
+	// PrefixStable enables epoch-based context compaction instead of per-turn mid-history trimming, preserving KV
+	// prefix cache hits on vLLM, llama.cpp, and Magnitude.
+	PrefixStable bool
 }
 
 // AgentStall is the early stop of a run that makes no progress. After Turns answers in a row with no call to one of
@@ -204,6 +220,8 @@ type AgentTurn struct {
 	RequestBytes   int
 	TrimmedResults int
 	StallNudged    bool
+	// Metrics holds inference-level telemetry (TTFT, decode tok/s, prompt cache hit rate, backend).
+	Metrics ModelMetrics `json:",omitzero"`
 }
 
 // AgentAttempt is one failed attempt of a model call. Kind, Status, RequestBytes and RequestHash come from the

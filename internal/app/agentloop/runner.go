@@ -60,7 +60,8 @@ func (r *Runner) Run(ctx context.Context, req ports.AgentRun) (ports.AgentResult
 		InputTokenCap: req.Budget.InputTokens, OutputTokenCap: req.Budget.OutputTokens, Price: r.price,
 		Deadline: req.Deadline, MaxTurns: req.MaxTurns, RequireToolCall: req.RequireToolCall, Nudge: req.Nudge, Retry: r.retry,
 		ContextBytes: req.ContextBytes, KeepResults: req.KeepResults, StallTurns: req.Stall.Turns, StallGrace: req.Stall.Grace,
-		StallNudge: req.Stall.Nudge, ProgressTools: req.Stall.Progress}, tools, finals)
+		StallNudge: req.Stall.Nudge, ProgressTools: req.Stall.Progress,
+		SessionID: req.SessionID, CachePrefixKey: req.CachePrefixKey, PrefixStable: req.PrefixStable}, tools, finals)
 	if err != nil {
 		return ports.AgentResult{}, err
 	}

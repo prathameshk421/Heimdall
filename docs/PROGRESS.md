@@ -1,5 +1,20 @@
 # Heimdall progress
 
+## Local/Cluster Inference & Google SpannerCG Integration (Dec 24, 2026)
+
+Upgraded Heimdall with two major capabilities across both Action mode and Server mode:
+
+1. **Local & Cluster Inference Engineering (`vLLM`, `llama.cpp`, `Magnitude`)**:
+   - New adapter `internal/adapters/inference` implementing `ports.ModelChat`: SSE streaming with incremental tool-call delta merging, reasoning round-tripping, degenerate repetition-loop abort guard (`ErrRepetitionLoop`), TTFT / decode tok/s / prompt-cache hit-rate telemetry (`ports.ModelMetrics`), backend profiles (`vllm`, `llamacpp`, `magnitude`, `openai`), `SessionSlotPool` (LRU `id_slot` pinning for llama.cpp + concurrency semaphore), `Probe` auto-discovery (vLLM `/metrics` KV-cache scraping, llama.cpp `/slots`, Magnitude `/inference/v1/models`), and `RunBenchmark` (Cold vs. Warm TTFT & tool-call validity).
+   - Prefix-stable agent loop (`internal/app/agentloop`): deterministic tool schema sorting, epoch-based compaction to 60% low-water mark (`PrefixStable: true`) preserving KV prefix caches across turns, `SessionID` / `CachePrefixKey` forwarding, and `ModelPrice{LocalFree: true}` for zero-dollar self-hosted clusters while keeping strict token caps.
+   - Config & CLI: `backend`, `max_concurrent`, `slots` on `[[model_providers]]`; Action-mode env vars (`HEIMDALL_MODEL_BACKEND`, `HEIMDALL_MODEL_LOCAL_FREE`, `HEIMDALL_MODEL_ALLOW_PRIVATE_HTTP`); `heimdall inference detect` and `heimdall inference bench`; plug-and-play `deploy/inference/` manifests (vLLM Docker Compose & sticky-session K8s Ingress, llama.cpp Compose, Magnitude guide).
+2. **Google SpannerCG Code Graph Integration**:
+   - New `ports.CodeGraph` port (`internal/ports/codegraph.go`) and `internal/adapters/spannercg` adapter: JSON-RPC 2.0 MCP client (`spannercg_explore`, `spannercg_list_repos`), parameterized ISO GQL query builders (`BuildBlastRadiusGQL`, `BuildAffectedTestsGQL`) for multi-hop callers, cross-repo dependents, and polyglot affected tests, and safe non-shell `spannercg sync` (`--scip` support).
+   - Wired into Action-mode proof reviewer (`internal/app/action/proof_codegraph.go`, `proof_review.go`, `cmd/heimdall/action_proof.go` via `HEIMDALL_SPANNERCG_ENDPOINT`) with static prompt blast-radius injection + `explore_code_graph` tool; wired into Server-mode review briefs (`internal/platform/config/codegraph.go`, `cmd/heimdall-server/review_brief.go` via `[code_graph]`) as a hybrid graph preserving `RemovedStrings` and graceful fallback; added `deploy/spannercg/` (Spanner Omni Developer Edition Compose + Cloud Spanner Enterprise guide).
+
+**Evidence:** `make fast` exit 0 (`fmt-check`, `vet`, `archcheck` 125 packages, `golangci-lint` 0 issues, `actionlint` + `zizmor` 0 findings, 5,193 unit tests in 19.5s); `go test -race` passed on `internal/adapters/inference`, `internal/adapters/spannercg`, `internal/app/agentloop`, `internal/app/action`, `internal/platform/config`, `cmd/heimdall`.
+**Not verified:** live runs against a real vLLM GPU cluster, real `llama-server`, real `magnitude serve`, or a live Spanner Omni / Cloud Spanner Enterprise `spannercg` instance (no GPU cluster or VM running in this session).
+
 ## Website v10 "Temple" (Nov 27, 2026, branch `heimdall-build`)
 
 Owner's call: back to the v7 blue pillars in mist, cleaner condensed type, no Three.js, sell the outcomes. Built: the v7

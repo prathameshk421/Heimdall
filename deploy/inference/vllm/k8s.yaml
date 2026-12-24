@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: heimdall-vllm
+  namespace: heimdall-inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: heimdall-vllm
+  template:
+    metadata:
+      labels:
+        app: heimdall-vllm
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          ports:
+            - containerPort: 8000
+              name: http
+          args:
+            - --model=Qwen/Qwen2.5-Coder-32B-Instruct
+            - --enable-prefix-caching
+            - --enable-chunked-prefill
+            - --kv-cache-dtype=fp8
+            - --gpu-memory-utilization=0.90
+            - --max-model-len=65536
+            - --enable-auto-tool-choice
+            - --tool-call-parser=hermes
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 60
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: heimdall-vllm
+  namespace: heimdall-inference
+spec:
+  selector:
+    app: heimdall-vllm
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
+# Sticky KV-cache-aware Ingress: hashes on X-Heimdall-Prefix (or X-Heimdall-Session) so all parallel
+# reviewer seats and turns on the same PR land on the same vLLM replica and hit Automatic Prefix Caching.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: heimdall-vllm-sticky
+  namespace: heimdall-inference
+  annotations:
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_heimdall_prefix$http_x_heimdall_session"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+spec:
+  rules:
+    - host: vllm.heimdall.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: heimdall-vllm
+                port:
+                  number: 8000

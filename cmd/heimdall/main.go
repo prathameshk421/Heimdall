@@ -64,6 +64,8 @@ func runOutputOnly(subcommand string, rest []string, stdout, stderr io.Writer) i
 		return runSwitchRegister(rest, stdout, stderr)
 	case "skill":
 		return runSkill(rest, stdout, stderr, os.UserHomeDir)
+	case "inference":
+		return runInference(rest, stdout, stderr)
 	case "version", "--version":
 		writeDiagnostic(stdout, "heimdall "+versionString()+"\n")
 		return 0
@@ -106,6 +108,7 @@ Team memory and cost:
   heimdall secrets-sync     Turn a .env file into owner-only secret files, printing no value
 
 Other:
+  heimdall inference detect | bench     Detect and benchmark local/cluster engines (vLLM, llama.cpp, Magnitude)
   heimdall skill [install [-dir DIR]]   Print the setup skill, or install it (default ~/.claude/skills)
   heimdall version          The commit this binary was built from
 
@@ -125,6 +128,7 @@ func command(name string) (func([]string) int, bool) {
 		"admin":           func(args []string) int { return runAdmin(args, os.Stdin, os.Stdout, os.Stderr) },
 		"action":          func(args []string) int { return runAction(args, os.Stdin, os.Stdout, os.Stderr, realActionDeps()) },
 		"cards":           func(args []string) int { return runCards(args, os.Stdin, os.Stdout, os.Stderr) },
+		"inference":       func(args []string) int { return runInference(args, os.Stdout, os.Stderr) },
 		"controller": func(args []string) int {
 			return runController(args, os.Stdin, os.Stdout, os.Stderr, realControllerDeps())
 		},

@@ -25,12 +25,16 @@ func isReservedHeader(name string) bool {
 
 // ModelProvider is one OpenAI-compatible model endpoint. Name is the prefix of an agent model id. BaseURL is the API
 // root that holds /chat/completions. KeyFile is the secret file name of the bearer key; empty means the endpoint
-// takes no key (a local server). Headers are extra, non-secret request headers.
+// takes no key (a local or cluster server). Backend selects engine-specific inference optimizations ("auto", "vllm",
+// "llamacpp", "magnitude", "openai"). Slots and MaxConcurrent tune KV-cache slot pinning and concurrency backpressure.
 type ModelProvider struct {
-	Name    string
-	BaseURL string
-	KeyFile string
-	Headers map[string]string
+	Name          string
+	BaseURL       string
+	KeyFile       string
+	Backend       string
+	MaxConcurrent int
+	Slots         int
+	Headers       map[string]string
 }
 
 // defaultModelProviders are the two providers a deploy already uses. A configured provider of the same name
@@ -47,6 +51,9 @@ type fileModelProvider struct {
 	Name             *string           `toml:"name"`
 	BaseURL          *string           `toml:"base_url"`
 	KeyFile          *string           `toml:"key_file"`
+	Backend          *string           `toml:"backend"`
+	MaxConcurrent    int               `toml:"max_concurrent"`
+	Slots            int               `toml:"slots"`
 	AllowPrivateHTTP bool              `toml:"allow_private_http"`
 	Headers          map[string]string `toml:"headers"`
 }
@@ -120,11 +127,40 @@ func checkModelProvider(where string, raw fileModelProvider) (ModelProvider, []e
 		}
 		keyFile = *raw.KeyFile
 	}
+	backend, inferErrs := checkModelProviderInference(where, raw)
+	errs = append(errs, inferErrs...)
 	errs = append(errs, checkModelProviderHeaders(where+".headers", raw.Headers)...)
 	if len(errs) > 0 {
 		return ModelProvider{}, errs
 	}
-	return ModelProvider{Name: *raw.Name, BaseURL: *raw.BaseURL, KeyFile: keyFile, Headers: maps.Clone(raw.Headers)}, nil
+	return ModelProvider{
+		Name:          *raw.Name,
+		BaseURL:       *raw.BaseURL,
+		KeyFile:       keyFile,
+		Backend:       backend,
+		MaxConcurrent: raw.MaxConcurrent,
+		Slots:         raw.Slots,
+		Headers:       maps.Clone(raw.Headers),
+	}, nil
+}
+
+func checkModelProviderInference(where string, raw fileModelProvider) (string, []error) {
+	var errs []error
+	backend := ""
+	if raw.Backend != nil && strings.TrimSpace(*raw.Backend) != "" {
+		b := strings.ToLower(strings.TrimSpace(*raw.Backend))
+		if !slices.Contains([]string{"auto", "vllm", "llamacpp", "magnitude", "openai"}, b) {
+			errs = append(errs, fmt.Errorf("%s.backend %q must be one of auto, vllm, llamacpp, magnitude, openai", where, *raw.Backend))
+		}
+		backend = b
+	}
+	if raw.MaxConcurrent < 0 {
+		errs = append(errs, fmt.Errorf("%s.max_concurrent must be zero or positive", where))
+	}
+	if raw.Slots < 0 {
+		errs = append(errs, fmt.Errorf("%s.slots must be zero or positive", where))
+	}
+	return backend, errs
 }
 
 // checkModelProviderURL requires an absolute https URL. Plain http is accepted for a loopback host, and for a private

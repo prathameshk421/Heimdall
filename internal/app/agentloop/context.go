@@ -44,16 +44,18 @@ func (cfg Config) checkContext() error {
 }
 
 // fitContext sizes the next request and, when it passes Config.ContextBytes, replaces the oldest tool results with a
-// stub (trimStub) until it fits. The KeepResults newest results are never cut, the latest list_changes result is never
-// cut (so the reviewer always sees the PR diff), a result under minTrimBytes is never cut, and read/search results are
-// cut before run_test results (keeping the latest run_test whole). A run_test stub keeps the test outcome. Because protected results are never cut, the request can stay over the budget; the budget is
-// a target, and the caps of overBudget still guard the spend. A trim copies the conversation first, so a request
-// already sent keeps the messages it was sent with.
+// stub (trimStub) until it fits. When Config.PrefixStable is true, compaction trims down to a 60% low-water mark in
+// one epoch so subsequent turns append without mutating earlier messages (preserving KV prefix caches on vLLM,
+// llama.cpp, and Magnitude).
 func (r *run) fitContext() {
 	size := r.requestBytes()
 	budget := r.l.cfg.ContextBytes
 	if budget > 0 && size > budget {
-		size = r.trimToBudget(size, budget)
+		target := budget
+		if r.l.cfg.PrefixStable {
+			target = budget * 60 / 100
+		}
+		size = r.trimToBudget(size, target)
 	}
 	r.ctxw.sentBytes = size
 }

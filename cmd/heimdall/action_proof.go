@@ -18,8 +18,10 @@ import (
 
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/github"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/gitlog"
+	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/inference"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/openrouter"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/policyyaml"
+	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/spannercg"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/uidsandbox"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/action"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/agentloop"
@@ -250,7 +252,7 @@ func (s *proofStep) prove(ctx context.Context, deps actionDeps) ([]byte, error) 
 	}
 	p, err := action.NewProof(action.ProofConfig{Loop: loop,
 		Sandbox: &sandboxBridge{sbx: sbx, checkout: s.env.Workspace, head: s.key.Head, base: s.key.Base},
-		Code:    s.gh, Clock: clock.System{}, ModelName: s.env.Model})
+		Code:    s.gh, Clock: clock.System{}, ModelName: s.env.Model, CodeGraph: s.codeGraph(deps)})
 	if err != nil {
 		return nil, fmt.Errorf("proof: %w", err)
 	}
@@ -286,6 +288,18 @@ func (s *proofStep) prove(ctx context.Context, deps actionDeps) ([]byte, error) 
 		return res.Artifact, fmt.Errorf("proof: %w", runErr)
 	}
 	return res.Artifact, nil
+}
+
+func (s *proofStep) codeGraph(deps actionDeps) ports.CodeGraph {
+	if s.env.SpannerCGEndpoint == "" {
+		return nil
+	}
+	ad, err := spannercg.New(spannercg.Config{MCPEndpoint: s.env.SpannerCGEndpoint, HTTP: deps.http})
+	if err != nil {
+		writeDiagnostic(s.stderr, fmt.Sprintf("heimdall action proof: spannercg disabled: %v\n", err))
+		return nil
+	}
+	return ad
 }
 
 // secrets returns the configured secrets that must never appear in artifacts, transcripts or step summaries.
@@ -500,11 +514,16 @@ func (s *proofStep) writeSummary() {
 // agentLoop is the one agent loop of the product on the configured endpoint, with the retry rule of AM12c: a rate
 // limit or a server error is sent again, up to 3 attempts, waiting on the real clock with crypto/rand jitter.
 func (s *proofStep) agentLoop(deps actionDeps) (*agentloop.Runner, error) {
-	price := ports.ModelPrice{InputPerM: s.env.Price.InputPerM, CachedInputPerM: s.env.Price.CachedInputPerM,
-		OutputPerM: s.env.Price.OutputPerM}
-	chat := openrouter.ChatClient{BaseURL: s.env.ModelBaseURL, Secrets: heldKey{key: s.env.ModelKey}, KeyName: "model",
-		HTTP: deps.http, Prices: map[string]openrouter.Price{s.env.Model: {Input: price.InputPerM,
-			CachedInput: price.CachedInputPerM, Output: price.OutputPerM}}}
+	price := ports.ModelPrice{
+		InputPerM:       s.env.Price.InputPerM,
+		CachedInputPerM: s.env.Price.CachedInputPerM,
+		OutputPerM:      s.env.Price.OutputPerM,
+		LocalFree:       s.env.ModelLocalFree,
+	}
+	chat, err := s.modelChat(deps, price)
+	if err != nil {
+		return nil, err
+	}
 	runner, err := agentloop.NewRunner(chat, clock.System{}, price)
 	if err != nil {
 		return nil, fmt.Errorf("agent loop: %w", err)
@@ -514,6 +533,36 @@ func (s *proofStep) agentLoop(deps actionDeps) (*agentloop.Runner, error) {
 		return nil, fmt.Errorf("agent loop: %w", err)
 	}
 	return runner, nil
+}
+
+func (s *proofStep) modelChat(deps actionDeps, price ports.ModelPrice) (ports.ModelChat, error) {
+	if s.env.ModelBackend != "" || s.env.ModelLocalFree {
+		backend, err := inference.ParseBackend(s.env.ModelBackend)
+		if err != nil {
+			return nil, fmt.Errorf("agent loop: %w", err)
+		}
+		var sec inference.Secrets
+		keyName := ""
+		if s.env.ModelKey != "" {
+			sec = heldKey{key: s.env.ModelKey}
+			keyName = "model"
+		}
+		return &inference.Client{
+			BaseURL: s.env.ModelBaseURL,
+			Backend: backend,
+			Secrets: sec,
+			KeyName: keyName,
+			HTTP:    deps.http,
+			Clock:   clock.System{},
+			Pool:    inference.NewSessionSlotPool(4, 4),
+			Prices: map[string]inference.Price{
+				s.env.Model: {Input: price.InputPerM, CachedInput: price.CachedInputPerM, Output: price.OutputPerM},
+			},
+		}, nil
+	}
+	return openrouter.ChatClient{BaseURL: s.env.ModelBaseURL, Secrets: heldKey{key: s.env.ModelKey}, KeyName: "model",
+		HTTP: deps.http, Prices: map[string]openrouter.Price{s.env.Model: {Input: price.InputPerM,
+			CachedInput: price.CachedInputPerM, Output: price.OutputPerM}}}, nil
 }
 
 // claims are the third-party comments the proof tries to prove. They are claims, never evidence, so a failed read is

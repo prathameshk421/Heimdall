@@ -14,6 +14,7 @@ import (
 
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/cardsfs"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/policyyaml"
+	"github.com/prathameshk421/flip_the_switch_hackathon/internal/adapters/spannercg"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/codegraph"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/knowledge"
 	"github.com/prathameshk421/flip_the_switch_hackathon/internal/app/reviewbrief"
@@ -55,8 +56,22 @@ func newReviewMoat(d deps, ad adapters, history reviewlearn.History, blobs ports
 	if err != nil {
 		return reviewMoat{}, fmt.Errorf("build review history: %w", err)
 	}
+	var spanner ports.CodeGraph
+	if d.configuration.CodeGraph.Provider == "spannercg" {
+		cg, cgErr := spannercg.New(spannercg.Config{
+			MCPEndpoint:     d.configuration.CodeGraph.MCPEndpoint,
+			GQLEndpoint:     d.configuration.CodeGraph.GQLEndpoint,
+			SyncBinary:      d.configuration.CodeGraph.SyncBinary,
+			SpannerInstance: d.configuration.CodeGraph.SpannerInstance,
+			SpannerDatabase: d.configuration.CodeGraph.SpannerDatabase,
+		})
+		if cgErr != nil {
+			return reviewMoat{}, fmt.Errorf("build spannercg code graph: %w", cgErr)
+		}
+		spanner = cg
+	}
 	scopes := knowledge.PolicyScopes{Code: ad.vcs, Decode: policyyaml.Decode}
-	cfg := reviewbrief.Config{Logger: d.logger, Graph: graphView{svc: graph}, Learning: learningView{svc: learning}, Memory: memory}
+	cfg := reviewbrief.Config{Logger: d.logger, Graph: graphView{svc: graph, spanner: spanner, logger: d.logger}, Learning: learningView{svc: learning}, Memory: memory}
 	moat := reviewMoat{graph: graph, outcomes: ownerCardOutcomes(learning, scopes)}
 	if d.configuration.CardsDir != "" {
 		store, err := cardsfs.Open(d.configuration.CardsDir)
@@ -149,10 +164,13 @@ func readCapped(ctx context.Context, blobs ports.BlobStore, ref workflow.BlobRef
 	return string(content), nil
 }
 
-// graphView adapts the code graph to the compiler. It reads both commits at the same time, so a slow base does not
-// start late. A missing base only loses the removed symbols, and impactView says so.
+// graphView adapts the code graph to the compiler. When SpannerCG is configured, it queries SpannerCG's
+// compiler-verified blast radius in parallel with the local tarball index (which still supplies RemovedStrings and
+// acts as a graceful fallback).
 type graphView struct {
-	svc *codegraph.Service
+	svc     *codegraph.Service
+	spanner ports.CodeGraph
+	logger  *slog.Logger
 }
 
 // Impact implements reviewbrief.Graph.
@@ -166,19 +184,43 @@ func (g graphView) Impact(ctx context.Context, repo change.Repo, head, base id.S
 		idx, err := g.svc.Index(ctx, repo, base)
 		baseDone <- result{idx, err}
 	}()
+	type blastRes struct {
+		blast ports.CodeGraphBlastResult
+		err   error
+	}
+	var blastDone chan blastRes
+	if g.spanner != nil {
+		blastDone = make(chan blastRes, 1)
+		go func() {
+			b, err := g.spanner.BlastRadius(ctx, ports.CodeGraphBlastRequest{
+				Repo: repo, BaseSHA: base, HeadSHA: head, ChangedFiles: files, MaxHops: 2,
+			})
+			blastDone <- blastRes{b, err}
+		}()
+	}
 	headIdx, err := g.svc.Index(ctx, repo, head)
 	baseRes := <-baseDone
+	var blast *ports.CodeGraphBlastResult
+	if blastDone != nil {
+		br := <-blastDone
+		if br.err != nil && g.logger != nil {
+			g.logger.WarnContext(ctx, "spannercg blast radius unavailable; falling back to local code graph", "repo", repo.String(), "error", br.err)
+		} else if br.err == nil {
+			blast = &br.blast
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("index the head commit: %w", err)
 	}
-	return impactView{ImpactMap: codegraph.Impact(headIdx, baseRes.idx, diff, files), head: headIdx, noBase: baseRes.err != nil}, nil
+	return impactView{ImpactMap: codegraph.Impact(headIdx, baseRes.idx, diff, files), head: headIdx, noBase: baseRes.err != nil, blast: blast}, nil
 }
 
-// impactView adds what the compiler needs from the head index to the impact map.
+// impactView adds what the compiler needs from the head index and optional SpannerCG blast radius.
 type impactView struct {
 	codegraph.ImpactMap
 	head   *codegraph.Index
 	noBase bool
+	blast  *ports.CodeGraphBlastResult
 }
 
 // Defined implements reviewbrief.Impact.
@@ -190,13 +232,39 @@ func (v impactView) Partial() bool { return v.head.Truncated() }
 // BaseMissing implements reviewbrief.Impact.
 func (v impactView) BaseMissing() bool { return v.noBase }
 
-// Render implements reviewbrief.Impact and says when the base was not ready.
+// Render implements reviewbrief.Impact, prepending SpannerCG's compiler-verified blast radius when available.
 func (v impactView) Render(maxBytes int) string {
-	if !v.noBase {
+	var prefix strings.Builder
+	if v.noBase {
+		prefix.WriteString("The base commit is not indexed yet, so removed symbols are not listed. Call get_task again later to see them.\n")
+	}
+	if v.blast != nil {
+		writeSpannerBlast(&prefix, *v.blast)
+	}
+	p := prefix.String()
+	if p == "" {
 		return v.ImpactMap.Render(maxBytes)
 	}
-	const note = "The base commit is not indexed yet, so removed symbols are not listed. Call get_task again later to see them.\n"
-	return note + v.ImpactMap.Render(maxBytes-len(note))
+	if len(p) >= maxBytes {
+		return p[:maxBytes]
+	}
+	return p + v.ImpactMap.Render(maxBytes-len(p))
+}
+
+func writeSpannerBlast(b *strings.Builder, blast ports.CodeGraphBlastResult) {
+	if len(blast.Callers) == 0 && len(blast.CrossRepoDependents) == 0 && len(blast.AffectedTests) == 0 {
+		return
+	}
+	b.WriteString("SpannerCG compiler-verified blast radius:\n")
+	for _, d := range blast.CrossRepoDependents {
+		fmt.Fprintf(b, "  - [cross-repo] %s: %s (%s:%d, %s)\n", d.Repo, d.Symbol, d.File, d.Line, d.EdgeKind)
+	}
+	for _, c := range blast.Callers {
+		fmt.Fprintf(b, "  - caller %s -> %s (%s:%d, %s)\n", c.Encloser, c.Symbol, c.File, c.Line, c.EdgeKind)
+	}
+	if len(blast.AffectedTests) > 0 {
+		fmt.Fprintf(b, "  - affected tests: %s\n", strings.Join(blast.AffectedTests, ", "))
+	}
 }
 
 // learningView adapts the review history to the compiler.

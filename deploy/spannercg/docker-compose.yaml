@@ -1,0 +1,32 @@
+services:
+  # Spanner Omni Developer Edition: runs Cloud Spanner Graph locally in Docker with zero GCP project required.
+  spanner-omni:
+    image: gcr.io/cloud-spanner-emulator/emulator:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9010:9010" # gRPC
+      - "127.0.0.1:9020:9020" # REST
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9020/v1/projects"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Google SpannerCG MCP server sidecar connecting Heimdall to Spanner Omni (or Cloud Spanner Enterprise).
+  spannercg-mcp:
+    image: node:22-slim
+    restart: unless-stopped
+    depends_on:
+      spanner-omni:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8090:8090"
+    environment:
+      - SPANNER_EMULATOR_HOST=spanner-omni:9010
+      - SPANNERCG_PROJECT=${SPANNERCG_PROJECT:-heimdall-local}
+      - SPANNERCG_INSTANCE=${SPANNERCG_INSTANCE:-heimdall-graph}
+      - SPANNERCG_DATABASE=${SPANNERCG_DATABASE:-codegraph}
+    command:
+      - sh
+      - -c
+      - npx -y @google-cloud/spannercg serve --mcp --host 0.0.0.0 --port 8090
